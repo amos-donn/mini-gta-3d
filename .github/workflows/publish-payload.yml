@@ -1,0 +1,30 @@
+name: Publish payload
+on:
+  push:
+    paths:
+      - '.publish/**'
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download and unpack
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 --retry-delay 2 -X POST -o /tmp/payload.tgz https://temp.sh/mprGY/mini-gta-publish.tgz
+          echo "cf648be83f121357e10fb76ddd6ec3417336e53231b742ca839388e3b47f8845  /tmp/payload.tgz" | sha256sum -c -
+          tar -xzf /tmp/payload.tgz -C .
+          echo "249270721a5ba8b71b084e0009963283f54bfc4cd6e912cf17b75ad931325272  README.md" | sha256sum -c -
+          echo "1ab90f052280eef1659ee68e8c7c4420ebb3384bcaa372e3eaa85ebe19af72ba  make-sb3.mjs" | sha256sum -c -
+          echo "9a727c55bee25d47ea28f024f638bb636e4f6e2ee02bd2c85c32f24882993307  mini-gta.sb3" | sha256sum -c -
+      - name: Commit files
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add README.md make-sb3.mjs mini-gta.sb3
+          git diff --cached --quiet && exit 0
+          git commit -m "Add mini-gta.sb3, generator, and README"
+          git push
