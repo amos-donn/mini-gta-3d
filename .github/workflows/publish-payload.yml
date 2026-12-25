@@ -1,0 +1,30 @@
+name: Publish payload
+on:
+  push:
+    paths:
+      - '.publish/**'
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download and unpack
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 --retry-delay 2 -o /tmp/payload.tgz https://pomf2.lain.la/f/dtoaihtx.tgz
+          echo "302803eda0b1293363390c6ee12d8a6407aab71b8a2f22edd0233061fcf792af  /tmp/payload.tgz" | sha256sum -c -
+          tar -xzf /tmp/payload.tgz -C .
+          echo "84e2adb5cf80827686bbb31474ae55882aabab4cdc17b307e489a01e1c5a3398  README.md" | sha256sum -c -
+          echo "40d6103048e7462989396646fbf2d7699efa11959a55e146f006b4e72ff80342  make-sb3.mjs" | sha256sum -c -
+          echo "3dfe1831b31a0bd55eab0b7312d3baa7c8409fc08e62e8d13cc2c74be969c018  mini-gta.sb3" | sha256sum -c -
+      - name: Commit files
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add README.md make-sb3.mjs mini-gta.sb3
+          git diff --cached --quiet && exit 0
+          git commit -m "Upgrade to filled-triangle 3D: detailed triangle buildings, humans and cars"
+          git push
