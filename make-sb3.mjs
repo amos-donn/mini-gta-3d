@@ -29,7 +29,8 @@ const FOCAL = 250;
 const PITCH_DEG = 22;
 const NEAR = 1.0;
 const WORLD_LIMIT = 38;
-const LOD2 = 31 * 31;          // buildings closer than 31 units draw facade details
+const LOD2 = 31 * 31;          // buildings closer than 31 units draw mid facade details
+const NEAR_LOD2 = 17.5 * 17.5; // buildings closer than 17.5 units draw near-only facade extras
 const WHEEL_Y = 0.38;
 const WHEEL_FRONT = 1.30;
 const WHEEL_REAR = -1.32;
@@ -213,38 +214,67 @@ function pickWindowColor(b, wall, row, col) {
   return mixHex(b.accent, '#ffffff', 0.35);
 }
 
-function addWindowRows(out, b, wall) {
+function windowRows(b) {
   const avail = b.h - 5.4 - 1.45 - 1.1;
-  if (avail < 0.4) return;
+  if (avail < 0.4) return [];
   let rows = Math.floor(avail / 2.9) + 1;
   rows = clamp(rows, 1, 4);
   const step = rows > 1 ? avail / (rows - 1) : 0;
+  const out = [];
   for (let r = 0; r < rows; r++) {
     const y0 = 5.4 + r * step;
-    const y1 = y0 + 1.45;
-    // Dark reveal band, then two glowing panes.
-    addWallRect(out, b, wall, -0.72, 0.72, y0 - 0.20, y1 + 0.20, 0.03, COLORS.dark);
-    addWallRect(out, b, wall, -0.63, -0.06, y0, y1, 0.06, pickWindowColor(b, wall, r, 0));
-    addWallRect(out, b, wall, 0.06, 0.63, y0, y1, 0.06, pickWindowColor(b, wall, r, 1));
+    out.push({ y0, y1: y0 + 1.45 });
   }
+  return out;
+}
+
+// Mid-distance windows: one dark curtain-wall strip per wall plus one wide glowing
+// pane per row. This looks like a recessed window column and costs only 2 + 2*rows
+// triangles instead of 4*rows.
+function addWindowRowsMid(out, b, wall) {
+  const rows = windowRows(b);
+  if (!rows.length) return;
+  addWallRect(out, b, wall, -0.72, 0.72, rows[0].y0 - 0.20, rows[rows.length - 1].y1 + 0.20, 0.03, COLORS.dark);
+  for (let r = 0; r < rows.length; r++) {
+    addWallRect(out, b, wall, -0.63, 0.63, rows[r].y0, rows[r].y1, 0.06, pickWindowColor(b, wall, r, 0));
+  }
+}
+
+// Near-only window mullions: turn the wide pane into two panes (2 tris per row).
+function addWindowRowsNear(out, b, wall) {
+  const rows = windowRows(b);
+  for (const row of rows) {
+    addWallRect(out, b, wall, -0.055, 0.055, row.y0, row.y1, 0.085, COLORS.dark);
+  }
+}
+
+// Near-only shop shelf and goods drawn over the big storefront window.
+function addShopDetails(out, b, wall) {
+  addWallRect(out, b, wall, -0.74, 0.12, 0.98, 1.06, 0.105, '#1a1735');
+  addWallRect(out, b, wall, -0.58, -0.47, 1.06, 1.58, 0.115, b.accent);
+  addWallRect(out, b, wall, -0.35, -0.23, 1.06, 1.44, 0.115, b.glass[1]);
+}
+
+// Near-only neon strip on the main facade corner.
+function addWallNeon(out, b, wall) {
+  addWallRect(out, b, wall, 0.84, 0.90, 5.45, b.h - 0.95, 0.10, mixHex(b.accent, '#ffffff', 0.35));
 }
 
 function addStorefront(out, b, wall) {
   const L = wallHalf(b, wall);
   const doorHalf = 0.60 / L;
   const doorU = 0.44;
-  // Dark frame with two bright shop windows and a glass door.
+  // Dark frame with two bright shop windows and a glass door. The dark frame
+  // itself forms the door surround, so the door needs no extra backing quad.
   addWallRect(out, b, wall, -0.86, 0.86, 0.20, 3.18, 0.05, '#11122b');
   addWallRect(out, b, wall, -0.80, doorU - doorHalf - 0.10, 0.72, 2.95, 0.07, b.glass[0]);
   addWallRect(out, b, wall, doorU + doorHalf + 0.10, 0.80, 0.72, 2.95, 0.07, b.glass[1]);
-  addWallRect(out, b, wall, doorU - doorHalf, doorU + doorHalf, 0.08, 2.58, 0.09, '#17142f');
   addWallRect(out, b, wall, doorU - doorHalf * 0.55, doorU + doorHalf * 0.55, 1.15, 2.32, 0.11, b.glass[0]);
   // Striped awning.
   const stripe = shade(b.accent, 0.95);
   const stripe2 = mixHex(b.accent, '#fff3d6', 0.45);
   addWallRect(out, b, wall, -0.92, 0.0, 3.14, 3.70, 0.22, stripe);
   addWallRect(out, b, wall, 0.0, 0.92, 3.14, 3.70, 0.22, stripe2);
-  addWallRect(out, b, wall, -0.92, 0.92, 3.00, 3.14, 0.18, shade(b.accent, 0.45));
 }
 
 function addFacadeSign(out, b, wall) {
@@ -324,9 +354,26 @@ function addRoofProps(out, b) {
 
 function buildWorld() {
   const T = WORLD_TRIS;
-  // --- Ground surface details (drawn after the screen-filling plaza base) ---
+  // --- Ground surface details (the plaza base is baked into the backdrop) ---
   addGroundRect(T, -4.6, 4.6, -44, 44, 0.010, COLORS.road);
   addGroundRect(T, -44, 44, -4.6, 4.6, 0.012, COLORS.road);
+  // Direction arrows on both approaches and a respray pad in front of the garage.
+  const addGroundArrow = (x, z, dir) => {
+    // dir +1 points north (+z), -1 points south (-z).
+    const s = dir;
+    addGroundRect(T, x - 0.14, x + 0.14, z - s * 1.25, z + s * 0.15, 0.052, COLORS.white);
+    addWTri(T, [x - 0.46, 0.052, z + s * 0.15], [x + 0.46, 0.052, z + s * 0.15], [x, 0.052, z + s * 1.05], COLORS.white, [0, 1, 0]);
+  };
+  addGroundArrow(2.25, 12.0, 1);
+  addGroundArrow(-2.25, -12.0, -1);
+  addGroundArrow(2.25, -22.0, 1);
+  addGroundArrow(-2.25, 22.0, -1);
+  // Pay 'n' Spray pad: dark teal slab with bright corner stripes.
+  addGroundRect(T, 26.7, 30.3, -4.35, -0.85, 0.070, '#123541');
+  addGroundRect(T, 26.95, 30.05, -4.20, -3.98, 0.078, '#58f0b0');
+  addGroundRect(T, 26.95, 30.05, -1.22, -1.00, 0.078, '#58f0b0');
+  addGroundRect(T, 26.95, 27.17, -3.98, -1.22, 0.078, '#2a8f78');
+  addGroundRect(T, 29.83, 30.05, -3.98, -1.22, 0.078, '#2a8f78');
   // Curbs around the four corners of the intersection.
   for (const side of [-1, 1]) {
     for (const seg of [[-44, -5.0], [5.0, 44]]) {
@@ -343,20 +390,20 @@ function buildWorld() {
   }
   // White lane dashes.
   for (const lane of [-2.3, 2.3]) {
-    for (const p of [-38, -24, 24, 38]) {
+    for (const p of [-24, 24]) {
       addGroundRect(T, lane - 0.09, lane + 0.09, p - 1.25, p + 1.25, 0.050, COLORS.white);
       addGroundRect(T, p - 1.25, p + 1.25, lane - 0.09, lane + 0.09, 0.050, COLORS.white);
     }
   }
-  // Zebra crossings on all four sides of the intersection.
+  // Zebra crossings on all four sides of the intersection (4 bold stripes each).
   for (const zc of [-6.9, 6.9]) {
-    for (const xc of [-3.7, -1.85, 0, 1.85, 3.7]) {
-      addGroundRect(T, xc - 0.42, xc + 0.42, zc - 1.25, zc + 1.25, 0.060, COLORS.white);
+    for (const xc of [-3.15, -1.05, 1.05, 3.15]) {
+      addGroundRect(T, xc - 0.5, xc + 0.5, zc - 1.25, zc + 1.25, 0.060, COLORS.white);
     }
   }
   for (const xc of [-6.9, 6.9]) {
-    for (const zc of [-3.7, -1.85, 0, 1.85, 3.7]) {
-      addGroundRect(T, xc - 1.25, xc + 1.25, zc - 0.42, zc + 0.42, 0.060, COLORS.white);
+    for (const zc of [-3.15, -1.05, 1.05, 3.15]) {
+      addGroundRect(T, xc - 1.25, xc + 1.25, zc - 0.5, zc + 0.5, 0.060, COLORS.white);
     }
   }
   const groundEnd = T.length;
@@ -365,7 +412,7 @@ function buildWorld() {
   for (const b of BUILDINGS) {
     const facadeSet = new Set(b.facades);
     for (let w = 0; w < 4; w++) {
-      const grp = { start: T.length + 1, det: 0, end: 0, nx: WALL_N[w][0], nz: WALL_N[w][2], px: 0, pz: 0 };
+      const grp = { start: T.length + 1, det: 0, near: 0, end: 0, nx: WALL_N[w][0], nz: WALL_N[w][2], px: 0, pz: 0 };
       GROUPS.push(grp);
       const p = wallPoint(b, w, 0, 0, 0);
       grp.px = p[0]; grp.pz = p[2];
@@ -374,19 +421,27 @@ function buildWorld() {
       addWallRect(T, b, w, -1, 1, 0, 0.55, 0.05, shade(b.body, WALL_SHADE[w] * 0.6));
       addWallRect(T, b, w, -1.03, 1.03, b.h - 0.75, b.h + 0.15, 0.08, shade(b.accent, 0.78 * (0.72 + 0.28 * WALL_SHADE[w])));
       grp.det = T.length + 1;
-      // Details: upper windows on every wall, storefront/sign on street facades.
-      addWindowRows(T, b, w);
+      // Mid details: wide-pane windows on every wall, storefront/sign on street facades.
+      addWindowRowsMid(T, b, w);
       if (facadeSet.has(w)) {
         addStorefront(T, b, w);
         if (w === b.facades[0]) addFacadeSign(T, b, w);
       }
+      grp.near = T.length + 1;
+      // Near-only extras: window mullions, shop shelf and goods on the main storefront, corner neon.
+      addWindowRowsNear(T, b, w);
+      if (facadeSet.has(w)) {
+        if (w === b.facades[b.facades.length - 1]) addShopDetails(T, b, w);
+        if (w === b.facades[0]) addWallNeon(T, b, w);
+      }
       grp.end = T.length;
     }
-    const roofGrp = { start: T.length + 1, det: T.length + 1, end: 0, nx: 0, nz: 0, px: b.x, pz: b.z };
+    const roofGrp = { start: T.length + 1, det: 0, near: 0, end: 0, nx: 0, nz: 0, px: b.x, pz: b.z };
     GROUPS.push(roofGrp);
     addRoofProps(T, b);
+    roofGrp.det = roofGrp.start;
+    roofGrp.near = roofGrp.start; // roof group is never level-of-detail trimmed
     roofGrp.end = T.length;
-    roofGrp.det = roofGrp.start; // roof group is never level-of-detail trimmed
   }
   return { groundEnd, total: T.length };
 }
@@ -515,8 +570,11 @@ const CAR_PALETTES = [
   // model 2: Bolt city taxi (teal and yellow)
   ['#19d3c5', '#0f8f8f', '#101b33', '#11101c', '#fff1c9', '#fff3b0', '#ff3355', '#ffd23f', '#0b6e72', '#ffffff'],
   // model 3: police cruiser (white and blue with red/blue light bar)
-  ['#eef2ff', '#21356e', '#10152e', '#11101c', '#cbd5ff', '#ffffff', '#ff2e4d', '#2b6bff', '#ff3355', '#36a8ff']
+  ['#eef2ff', '#21356e', '#10152e', '#11101c', '#cbd5ff', '#ffffff', '#ff2e4d', '#2b6bff', '#ff3355', '#36a8ff'],
+  // shared Pay 'n' Spray finish (lime green) used after a respray
+  ['#7bff4f', '#2f9a36', '#101a38', '#11101c', '#f1e9ff', '#fff3b0', '#ff3355', '#1a1a2e', '#e9ffe1', '#ffffff']
 ];
+const RESPRAY_PAL_OFFSET = (CAR_PALETTES.length - 1) * 10;
 
 function addLocalWing(tris, push, quad, halfW, y0, y1, z0, z1) {
   // Small rear wing: top, back and bottom faces.
@@ -768,7 +826,7 @@ const VARIABLE_DEFAULTS = {
   inCar: 0,
   px: 0, pz: -2.2, pyaw: 0, pPhase: 0,
   markerIdx: 1, markerX: 0, markerZ: 10,
-  msgTimer: 0, frame: 0, ramCooldown: 0,
+  msgTimer: 0, frame: 0, ramCooldown: 0, evadeTimer: 0,
 
   // Camera and actor values
   actorX: 0, actorZ: -2.2, actorYaw: 0,
@@ -831,7 +889,7 @@ const VARIABLE_DEFAULTS = {
   mapX: 0, mapY: 0
 };
 
-function meshLists(prefix, tris) {
+function meshLists(tris) {
   // Returns { x1: [...], ... } numeric coordinate lists and optional extra columns.
   const out = {
     x1: [], y1: [], z1: [], x2: [], y2: [], z2: [], x3: [], y3: [], z3: []
@@ -845,12 +903,12 @@ function meshLists(prefix, tris) {
 }
 
 function buildListValues() {
-  const H = meshLists('h', HUMAN_TEMPLATE);
+  const H = meshLists(HUMAN_TEMPLATE);
   const cars = [];
   for (let m = 1; m <= 3; m++) cars.push(...CAR_TEMPLATES[m]);
-  const C = meshLists('c', cars);
-  const B = meshLists('m', BEACON_TEMPLATE);
-  const W = meshLists('w', WORLD_TRIS);
+  const C = meshLists(cars);
+  const B = meshLists(BEACON_TEMPLATE);
+  const W = meshLists(WORLD_TRIS);
   const vals = {
     // collision and stops
     bx: BUILDINGS.map(b => r3(b.x)),
@@ -869,6 +927,7 @@ function buildListValues() {
     wCol: WORLD_TRIS.map(t => t.color),
     gStart: GROUPS.map(g => g.start),
     gDet: GROUPS.map(g => g.det),
+    gNear: GROUPS.map(g => g.near),
     gEnd: GROUPS.map(g => g.end),
     gNX: GROUPS.map(g => g.nx),
     gNZ: GROUPS.map(g => g.nz),
@@ -906,6 +965,7 @@ function buildListValues() {
     carYaw: [0, 0, 0],
     carSpeed: [0, 0, 0],
     carSpin: [0, 0, 0],
+    carPaint: [0, 0, 0],
     pX: PEDESTRIANS.map(p => r3(p.x)),
     pZ: PEDESTRIANS.map(p => r3(p.z)),
     pYaw: PEDESTRIANS.map(p => r3(p.yaw)),
@@ -1284,7 +1344,7 @@ function fillTriBody() {
         setV('fTmp', sub(lit(0.5), div(V('fInD'), mul(lit(4), V('fTmp'))))),
         ifThen(lt(V('fTmp'), lit(0.18)), [setV('fTmp', lit(0.18))]),
         ifThen(gt(V('fTmp'), lit(0.75)), [setV('fTmp', lit(0.75))]),
-        setV('fCount', ceilOf(div(lnOf(div(lit(2.5), V('fInD'))), lnOf(V('fTmp'))))),
+        setV('fCount', ceilOf(div(lnOf(div(lit(3.0), V('fInD'))), lnOf(V('fTmp'))))),
         setPenColor(argRep('colour')),
         setPenSize(V('fInD')),
         penUpS(),
@@ -1573,7 +1633,7 @@ function drawWorldBody() {
 }
 
 function drawBuildingBody() {
-  const bIndex = argRep('bIndex');
+    const bIndex = argRep('bIndex');
   return [
     setV('bG', add(mul(sub(bIndex, lit(1)), lit(5)), lit(1))),
     setV('bW', lit(1)),
@@ -1587,10 +1647,17 @@ function drawBuildingBody() {
           mul(itemOf('gNZ', V('bG')), sub(V('camZ'), itemOf('gPZ', V('bG'))))
         )),
         ifThen(gt(V('bVis'), lit(0.02)), [
-          ifElse(lt(itemOf('objDist', bIndex), lit(LOD2)), [
+          ifElse(lt(itemOf('objDist', bIndex), lit(NEAR_LOD2)), [
+            // Near: shell, mid details and near extras.
             callProc(DRAW_WORLD, { fromI: itemOf('gStart', V('bG')), toI: itemOf('gEnd', V('bG')) })
           ], [
-            callProc(DRAW_WORLD, { fromI: itemOf('gStart', V('bG')), toI: sub(itemOf('gDet', V('bG')), lit(1)) })
+            ifElse(lt(itemOf('objDist', bIndex), lit(LOD2)), [
+              // Mid: shell and mid details.
+              callProc(DRAW_WORLD, { fromI: itemOf('gStart', V('bG')), toI: sub(itemOf('gNear', V('bG')), lit(1)) })
+            ], [
+              // Far: shell only.
+              callProc(DRAW_WORLD, { fromI: itemOf('gStart', V('bG')), toI: sub(itemOf('gDet', V('bG')), lit(1)) })
+            ])
           ])
         ])
       ]),
@@ -1666,7 +1733,11 @@ function drawCarBody() {
     setV('ccSs', sinOf(itemOf('carYaw', model))),
     setV('ccCs', cosOf(itemOf('carSpin', model))),
     setV('ccSn', sinOf(itemOf('carSpin', model))),
-    setV('ccPal', mul(sub(model, lit(1)), lit(10))),
+    ifElse(eq(itemOf('carPaint', model), lit(1)), [
+      setV('ccPal', lit(RESPRAY_PAL_OFFSET))
+    ], [
+      setV('ccPal', mul(sub(model, lit(1)), lit(10)))
+    ]),
     ...shadowCorner(-1.25, -2.25, 'caA'),
     ...shadowCorner(1.25, -2.25, 'caB'),
     ...shadowCorner(1.25, 2.25, 'caC'),
@@ -1833,30 +1904,71 @@ function minimapRect(x0, x1, y0, y1, color) {
   ];
 }
 
-function renderMinimapStmts() {
-  const S = [];
-  // Panel background
-  S.push(...minimapRect(146, 234, -168, -80, '#090b1f'));
-  // Roads
+function minimapCarDot(xExpr, zExpr, modelLit, colorHex, size) {
+  return [
+    setV('mapX', add(lit(190), mul(xExpr, lit(1.08)))),
+    setV('mapY', add(lit(-124), mul(zExpr, lit(1.08)))),
+    ifElse(eq(itemOf('carPaint', modelLit), lit(1)), [
+      setPenColor(itemOf('cPal', lit(RESPRAY_PAL_OFFSET + 1)))
+    ], [
+      setPenColor(lit(colorHex))
+    ]),
+    setPenSize(lit(size)),
+    gotoXY(V('mapX'), V('mapY')),
+    penDownS(),
+    penUpS()
+  ];
+}
+
+function minimapSegment(x1, y1, x2, y2, color, size) {
+  // One thick pen line: far cheaper than filling two triangles.
+  return [
+    setPenColor(lit(color)), setPenSize(lit(size)),
+    penUpS(), gotoXY(lit(x1), lit(y1)), penDownS(), gotoXY(lit(x2), lit(y2)), penUpS()
+  ];
+}
+
+function minimapStaticPenStmts() {
+  const A = [];
+  // Panel background (two filled triangles) - only needed when the fallback base covers the backdrop.
+  A.push(...minimapRect(146, 234, -168, -80, '#090b1f'));
   const mapX = x => 190 + x * 1.08;
   const mapY = z => -124 + z * 1.08;
-  S.push(...minimapRect(mapX(-4.6), mapX(4.6), mapY(-38), mapY(38), '#393760'));
-  S.push(...minimapRect(mapX(-38), mapX(38), mapY(-4.6), mapY(4.6), '#393760'));
-  // Road centre lines
-  S.push(...minimapRect(mapX(-0.28), mapX(0.28), mapY(-36), mapY(36), '#b79a3a'));
-  S.push(...minimapRect(mapX(-36), mapX(36), mapY(-0.28), mapY(0.28), '#b79a3a'));
-  // Buildings
+  const innerHalfX = 35.5 * 1.08; // stops just inside the border with round caps
+  const innerHalfY = 35.5 * 1.08;
+  // Roads: two thick pen strokes with round caps.
+  A.push(
+    ...minimapSegment(190, -124 - innerHalfY, 190, -124 + innerHalfY, '#393760', 10),
+    ...minimapSegment(190 - innerHalfX, -124, 190 + innerHalfX, -124, '#393760', 10),
+    ...minimapSegment(190, -124 - innerHalfY, 190, -124 + innerHalfY, '#b79a3a', 1.6),
+    ...minimapSegment(190 - innerHalfX, -124, 190 + innerHalfX, -124, '#b79a3a', 1.6)
+  );
+  // Building blocks: one round pen dot each instead of two filled triangles.
   for (const b of BUILDINGS) {
     const col = mixHex(shade(b.body, 1.45), b.accent, 0.35);
-    S.push(...minimapRect(mapX(b.x - b.w / 2), mapX(b.x + b.w / 2), mapY(b.z - b.d / 2), mapY(b.z + b.d / 2), col));
+    const size = ((b.w + b.d) / 2 * 1.08 - 0.15).toFixed(2);
+    A.push(
+      setPenColor(lit(col)), setPenSize(lit(size)),
+      penUpS(), gotoXY(lit(r3(mapX(b.x))), lit(r3(mapY(b.z)))), penDownS(), penUpS()
+    );
   }
   // Border
-  S.push(
+  A.push(
     setPenColor(lit('#67e8ff')), setPenSize(lit(2)), penUpS(),
     gotoXY(lit(146), lit(-80)), penDownS(),
     gotoXY(lit(234), lit(-80)), gotoXY(lit(234), lit(-168)), gotoXY(lit(146), lit(-168)), gotoXY(lit(146), lit(-80)),
     penUpS()
   );
+  // Garage respray pad icon.
+  A.push(...minimapDot(lit(28.5), lit(-3.9), '#58f0b0', 4));
+  return A;
+}
+
+function renderMinimapStmts() {
+  const S = [];
+  // Static minimap layer: drawn with pen every frame so it stays on top of the
+  // world. (Pen strokes always sit above the Stage backdrop.)
+  S.push(...minimapStaticPenStmts());
   // Pedestrian dots
   S.push(
     setV('i', lit(1)),
@@ -1867,30 +1979,52 @@ function renderMinimapStmts() {
   );
   // Beacon, cars, police and player dots
   S.push(...minimapDot(V('markerX'), V('markerZ'), '#ffe45e', 6));
-  S.push(...minimapDot(itemOf('carX', lit(1)), itemOf('carZ', lit(1)), CAR_PALETTES[0][0], 5));
-  S.push(...minimapDot(itemOf('carX', lit(2)), itemOf('carZ', lit(2)), CAR_PALETTES[1][0], 5));
+  S.push(...minimapCarDot(itemOf('carX', lit(1)), itemOf('carZ', lit(1)), lit(1), CAR_PALETTES[0][0], 5));
+  S.push(...minimapCarDot(itemOf('carX', lit(2)), itemOf('carZ', lit(2)), lit(2), CAR_PALETTES[1][0], 5));
   S.push(ifThen(gt(V('wanted'), lit(0)), minimapDot(itemOf('carX', lit(3)), itemOf('carZ', lit(3)), '#ffffff', 5)));
   S.push(ifThen(eq(V('inCar'), lit(0)), minimapDot(V('px'), V('pz'), '#33d6ff', 5)));
+  // Wanted pips above the minimap (5 small dots, gold for active heat).
+  for (let p = 1; p <= 5; p++) {
+    S.push(
+      ifElse(not(lt(V('wanted'), lit(p))), [
+        setPenColor(lit('#ffe45e'))
+      ], [
+        setPenColor(lit('#35325a'))
+      ]),
+      setPenSize(lit(7)),
+      penUpS(), gotoXY(lit(r3(190 + (p - 3) * 9.5)), lit(-69.5)), penDownS(), penUpS()
+    );
+  }
   S.push(penUpS());
   return S;
 }
 
 function renderFrameBody() {
   const S = [];
-  S.push(
-    penUpS(), penClearS(),
-    // Screen-filling plaza base below the horizon (kept inside the clip box).
+  S.push(penUpS(), penClearS());
+  // Normal frames get the plaza colour from the baked lower backdrop, so no
+  // screen-sized base fill is needed. The steep overhead fallback sees ground on
+  // the whole screen, so it paints a plaza base in two bands (pen size stays small).
+  S.push(ifThen(gt(V('pitchSin'), lit(0.8)), [
     callProc(FILL_TRI, {
       x1: lit(CLIP_L), y1: lit(CLIP_B), x2: lit(CLIP_R), y2: lit(CLIP_B),
-      x3: lit(CLIP_R), y3: lit(HORIZON_GROUND_TOP), colour: lit(COLORS.plaza)
+      x3: lit(CLIP_R), y3: lit(60), colour: lit(COLORS.plaza)
     }),
     callProc(FILL_TRI, {
-      x1: lit(CLIP_L), y1: lit(CLIP_B), x2: lit(CLIP_R), y2: lit(HORIZON_GROUND_TOP),
-      x3: lit(CLIP_L), y3: lit(HORIZON_GROUND_TOP), colour: lit(COLORS.plaza)
+      x1: lit(CLIP_L), y1: lit(CLIP_B), x2: lit(CLIP_R), y2: lit(60),
+      x3: lit(CLIP_L), y3: lit(60), colour: lit(COLORS.plaza)
     }),
-    // Ground details: roads, curbs, crossings and lane lines.
-    callProc(DRAW_WORLD, { fromI: lit(1), toI: lit(WORLD_BUILD.groundEnd) })
-  );
+    callProc(FILL_TRI, {
+      x1: lit(CLIP_L), y1: lit(60), x2: lit(CLIP_R), y2: lit(60),
+      x3: lit(CLIP_R), y3: lit(CLIP_T), colour: lit(COLORS.plaza)
+    }),
+    callProc(FILL_TRI, {
+      x1: lit(CLIP_L), y1: lit(60), x2: lit(CLIP_R), y2: lit(CLIP_T),
+      x3: lit(CLIP_L), y3: lit(CLIP_T), colour: lit(COLORS.plaza)
+    })
+  ]));
+  // Ground details: roads, curbs, crossings, arrows and the respray pad.
+  S.push(callProc(DRAW_WORLD, { fromI: lit(1), toI: lit(WORLD_BUILD.groundEnd) }));
 
   // --- Visibility and distance for every renderable slot ---
   // Buildings (slots 1..NB)
@@ -2083,8 +2217,9 @@ function collisionCheck(radius) {
 function walkBranch() {
   return [
     setV('moveStep', lit(0)),
-    ifThen(keyPressed('w'), [setV('moveStep', lit(0.21))]),
-    ifThen(keyPressed('s'), [setV('moveStep', lit(-0.14))]),
+    ifThen(or(keyPressed('w'), keyPressed('up arrow')), [setV('moveStep', lit(0.21))]),
+    ifThen(or(keyPressed('s'), keyPressed('down arrow')), [setV('moveStep', lit(-0.14))]),
+    ifThen(andAll(keyPressed('space'), gt(V('moveStep'), lit(0))), [setV('moveStep', lit(0.32))]),
     ifElse(not(eq(V('moveStep'), lit(0))), [
       setV('newX', add(V('px'), mul(sinOf(V('pyaw')), V('moveStep')))),
       setV('newZ', add(V('pz'), mul(cosOf(V('pyaw')), V('moveStep')))),
@@ -2106,12 +2241,16 @@ function walkBranch() {
         setV('px', V('newX')),
         setV('pz', V('newZ'))
       ]),
-      setV('pPhase', mod(add(V('pPhase'), lit(24)), lit(360)))
+      ifElse(keyPressed('space'), [
+        setV('pPhase', mod(add(V('pPhase'), lit(34)), lit(360)))
+      ], [
+        setV('pPhase', mod(add(V('pPhase'), lit(24)), lit(360)))
+      ])
     ], [
       setV('pPhase', lit(0))
     ]),
-    ifThen(keyPressed('a'), [changeV('pyaw', lit(-6))]),
-    ifThen(keyPressed('d'), [changeV('pyaw', lit(6))])
+    ifThen(or(keyPressed('a'), keyPressed('left arrow')), [changeV('pyaw', lit(-6))]),
+    ifThen(or(keyPressed('d'), keyPressed('right arrow')), [changeV('pyaw', lit(6))])
   ];
 }
 
@@ -2128,18 +2267,23 @@ function driveBranch() {
     setV('vSpeed', itemOf('carSpeed', V('inCar'))),
     setV('vSpin', itemOf('carSpin', V('inCar'))),
 
-    ifThen(keyPressed('w'), [changeV('vSpeed', V('carAccel'))]),
-    ifThen(keyPressed('s'), [changeV('vSpeed', lit(-0.055))]),
-    ifThen(and(not(keyPressed('w')), not(keyPressed('s'))), [
+    ifThen(or(keyPressed('w'), keyPressed('up arrow')), [changeV('vSpeed', V('carAccel'))]),
+    ifThen(or(keyPressed('s'), keyPressed('down arrow')), [changeV('vSpeed', lit(-0.055))]),
+    ifThen(andAll(not(or(keyPressed('w'), keyPressed('up arrow'))), not(or(keyPressed('s'), keyPressed('down arrow'))), not(keyPressed('space'))), [
       setV('vSpeed', mul(V('vSpeed'), lit(0.92)))
+    ]),
+    // Space is the handbrake: strong slowdown and a much sharper turn.
+    ifThen(and(keyPressed('space'), gt(absOf(V('vSpeed')), lit(0.001))), [
+      setV('vSpeed', mul(V('vSpeed'), lit(0.85)))
     ]),
     ifThen(gt(V('vSpeed'), V('carMax')), [setV('vSpeed', V('carMax'))]),
     ifThen(lt(V('vSpeed'), V('carRev')), [setV('vSpeed', V('carRev'))]),
     ifThen(lt(absOf(V('vSpeed')), lit(0.008)), [setV('vSpeed', lit(0))]),
 
     setV('steerStep', mul(div(absOf(V('vSpeed')), V('carMax')), V('carSteer'))),
-    ifThen(keyPressed('a'), [changeV('vyaw', sub(lit(0), V('steerStep')))]),
-    ifThen(keyPressed('d'), [changeV('vyaw', V('steerStep'))]),
+    ifThen(keyPressed('space'), [setV('steerStep', mul(V('steerStep'), lit(1.7)))]),
+    ifThen(or(keyPressed('a'), keyPressed('left arrow')), [changeV('vyaw', sub(lit(0), V('steerStep')))]),
+    ifThen(or(keyPressed('d'), keyPressed('right arrow')), [changeV('vyaw', V('steerStep'))]),
 
     setV('speedBefore', V('vSpeed')),
     setV('newX', add(V('vx'), mul(sinOf(V('vyaw')), V('vSpeed')))),
@@ -2259,12 +2403,14 @@ const CAMERA_FOLLOW = [
     setV('camZ', sub(V('actorZ'), mul(cosOf(V('actorYaw')), V('camTry')))),
     setV('camY', mul(V('camBaseH'), add(lit(0.78), mul(lit(0.22), div(V('camTry'), V('camBaseDist'))))))
   ], [
-    // Tight spot: raised overhead chase view just behind the actor, tilted down so the actor stays in frame.
-    setV('camX', sub(V('actorX'), mul(sinOf(V('actorYaw')), V('camBack')))),
-    setV('camZ', sub(V('actorZ'), mul(cosOf(V('actorYaw')), V('camBack')))),
+    // Tight spot: raised overhead view just behind the actor, tilted 58 degrees down.
+    // The short 0.4 offset and 58 degree pitch keep wall bases behind the camera out
+    // of the bottom of the view, so a wall-hugging view stays clean.
+    setV('camX', sub(V('actorX'), mul(sinOf(V('actorYaw')), lit(0.4)))),
+    setV('camZ', sub(V('actorZ'), mul(cosOf(V('actorYaw')), lit(0.4)))),
     setV('camY', add(V('camBaseH'), lit(1.2))),
-    setV('pitchSin', lit(0.9271838546)),
-    setV('pitchCos', lit(0.3746065934))
+    setV('pitchSin', lit(0.85)),
+    setV('pitchCos', lit(0.5267826876))
   ]),
   setV('camSin', sinOf(V('actorYaw'))),
   setV('camCos', cosOf(V('actorYaw')))
@@ -2374,6 +2520,56 @@ const POLICE_UPDATE = [
   ])
 ];
 
+const EVADE_CHECK = [
+  ifElse(gt(V('wanted'), lit(0)), [
+    setV('pdx', sub(V('actorX'), itemOf('carX', lit(3)))),
+    setV('pdz', sub(V('actorZ'), itemOf('carZ', lit(3)))),
+    setV('pdist', sqrtOf(add(sq(V('pdx')), sq(V('pdz'))))),
+    ifElse(gt(V('pdist'), lit(32)), [
+      changeV('evadeTimer', lit(1))
+    ], [
+      setV('evadeTimer', lit(0))
+    ]),
+    ifThen(gt(V('evadeTimer'), lit(209)), [
+      changeV('wanted', lit(-1)),
+      setV('evadeTimer', lit(0)),
+      ifElse(eq(V('wanted'), lit(0)), [
+        setList('carSpeed', lit(3), lit(0)),
+        setV('message', lit('Heat cleared!')),
+        setV('msgTimer', lit(75))
+      ], [
+        setV('message', lit('Heat reduced!')),
+        setV('msgTimer', lit(55))
+      ])
+    ])
+  ], [
+    setV('evadeTimer', lit(0))
+  ])
+];
+
+// Pay 'n' Spray: stop a car on the garage pad with heat and at least $50.
+const GARAGE_CHECK = [
+  ifThen(gt(V('inCar'), lit(0)), [
+    ...distCalc(V('actorX'), V('actorZ'), lit(28.5), lit(-3.9), 'distA'),
+    ifThen(lt(V('distA'), lit(7.3)), [
+      ifThen(and(gt(V('wanted'), lit(0)), gt(V('money'), lit(49))), [
+        ifThen(lt(absOf(itemOf('carSpeed', V('inCar'))), lit(0.18)), [
+          changeV('money', lit(-50)),
+          setV('wanted', lit(0)),
+          setV('health', lit(100)),
+          setV('evadeTimer', lit(0)),
+          setV('ramCooldown', lit(0)),
+          setList('carSpeed', V('inCar'), lit(0)),
+          setList('carSpeed', lit(3), lit(0)),
+          setList('carPaint', V('inCar'), lit(1)),
+          setV('message', lit('Resprayed! -$50  Heat cleared')),
+          setV('msgTimer', lit(110))
+        ])
+      ])
+    ])
+  ])
+];
+
 const DELIVERY_CHECK = [
   ifThen(lt(add(sq(sub(V('actorX'), V('markerX'))), sq(sub(V('actorZ'), V('markerZ')))), lit(MARKER_R2)), [
     changeV('money', lit(100)),
@@ -2387,6 +2583,7 @@ const DELIVERY_CHECK = [
         setList('carSpeed', lit(3), lit(0)),
         setList('carSpin', lit(3), lit(0)),
         setV('ramCooldown', lit(0)),
+        setV('evadeTimer', lit(0)),
         setV('message', lit('Delivered! +$100  Police!')),
         setV('msgTimer', lit(90))
       ], [
@@ -2418,7 +2615,20 @@ const MESSAGE_HINTS = [
         setV('message', lit('Reach the gold beacon'))
       ])
     ], [
-      setV('message', lit('W/S drive. A/D steer. E exit'))
+      ...distCalc(V('actorX'), V('actorZ'), lit(28.5), lit(-3.9), 'distA'),
+      ifElse(lt(V('distA'), lit(72.25)), [
+        ifElse(gt(V('wanted'), lit(0)), [
+          ifElse(gt(V('money'), lit(49)), [
+            setV('message', lit('Stop on the pad to respray ($50)'))
+          ], [
+            setV('message', lit('Respray pad needs $50'))
+          ])
+        ], [
+          setV('message', lit('Pay n Spray: come back with heat'))
+        ])
+      ], [
+        setV('message', lit('W/S drive  A/D steer  SPACE drift  E exit'))
+      ])
     ])
   ])
 ];
@@ -2437,6 +2647,7 @@ function buildInitStatements() {
     setV('px', lit(0.45)), setV('pz', lit(-1.75)), setV('pyaw', lit(0)), setV('pPhase', lit(0)),
     setV('frame', lit(0)),
     setV('ramCooldown', lit(0)),
+    setV('evadeTimer', lit(0)),
     setV('markerIdx', lit(1)),
     setV('markerX', itemOf('mx', lit(1))),
     setV('markerZ', itemOf('mz', lit(1))),
@@ -2456,7 +2667,7 @@ function buildInitStatements() {
     S.push(
       setList('carX', lit(c), lit(x)), setList('carZ', lit(c), lit(z)),
       setList('carYaw', lit(c), lit(yaw)), setList('carSpeed', lit(c), lit(spd)),
-      setList('carSpin', lit(c), lit(spin))
+      setList('carSpin', lit(c), lit(spin)), setList('carPaint', lit(c), lit(0))
     );
   }
   for (let p = 1; p <= NPED; p++) {
@@ -2484,7 +2695,9 @@ function buildLoopStatements() {
     ...CAMERA_FOLLOW,
     ...PED_UPDATE,
     ...POLICE_UPDATE,
+    ...EVADE_CHECK,
     ...DELIVERY_CHECK,
+    ...GARAGE_CHECK,
     ...MESSAGE_HINTS,
     callProc(RENDER_FRAME, {})
   ];
@@ -2594,57 +2807,122 @@ function makeTransparentPng() {
 }
 
 function makeBackdropSvg() {
-  // Horizon sits at Scratch y = +101, which is SVG y = 180 - 101 = 79.
+  // Horizon sits at Scratch y = +104 (SVG y = 76). The area below it is baked in
+  // plaza colour, so normal frames need no screen-sized base fill.
+  const HORIZON_Y = 76;
   const stars = [];
   let seed = 1234567;
   const rnd = () => {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
     return seed / 4294967296;
   };
-  for (let i = 0; i < 70; i++) {
+  for (let i = 0; i < 118; i++) {
     const x = (rnd() * 480).toFixed(1);
-    const y = (rnd() * 70).toFixed(1);
-    const r = (0.45 + rnd() * 1.15).toFixed(2);
-    const o = (0.35 + rnd() * 0.65).toFixed(2);
+    const y = (rnd() * 72).toFixed(1);
+    const r = (0.35 + rnd() * 1.25).toFixed(2);
+    const o = (0.30 + rnd() * 0.70).toFixed(2);
     stars.push(`<circle cx="${x}" cy="${y}" r="${r}" fill="#ffffff" opacity="${o}"/>`);
   }
-  const sunStripes = [64, 72, 80, 88, 96].map((y, i) =>
-    `<rect x="168" y="${y}" width="96" height="${2.2 + i * 1.5}" fill="#2b1758" opacity="0.55"/>`).join('');
-  const skylineBack = '0,79 0,58 18,58 18,50 36,50 36,64 55,64 55,44 72,44 72,60 92,60 92,52 108,52 108,66 132,66 132,47 150,47 150,61 170,61 170,55 188,55 188,68 214,68 214,48 230,48 230,63 252,63 252,57 270,57 270,69 292,69 292,52 310,52 310,62 330,62 330,44 348,44 348,62 372,62 372,54 392,54 392,65 414,65 414,49 432,49 432,63 454,63 454,56 480,56 480,79';
-  const skylineFront = '0,79 0,67 26,67 26,60 48,60 48,70 70,70 70,55 86,55 86,69 112,69 112,63 136,63 136,72 162,72 162,58 178,58 178,71 204,71 204,64 226,64 226,73 250,73 250,60 266,60 266,70 288,70 288,65 306,65 306,74 336,74 336,62 354,62 354,70 380,70 380,59 398,59 398,72 424,72 424,65 446,65 446,73 480,73 480,79';
-  const skylineWindows = [];
-  for (let i = 0; i < 28; i++) {
-    const wx = 8 + rnd() * 464;
-    const wy = 58 + rnd() * 14;
-    skylineWindows.push(`<rect x="${wx.toFixed(1)}" y="${wy.toFixed(1)}" width="2.4" height="2.4" fill="${i % 3 ? '#ffd166' : '#6fe7ff'}" opacity="0.65"/>`);
+  const sunStripes = [56, 63, 70, 77, 84, 91].map((y, i) =>
+    `<rect x="171" y="${y}" width="88" height="${1.8 + i * 1.35}" fill="#2b1758" opacity="0.55"/>`).join('');
+  // Soft neon clouds near the horizon.
+  const clouds = [
+    [58, 50, 46, 5, '#ff9ec4', 0.16], [142, 44, 58, 4.5, '#c78bff', 0.13],
+    [288, 52, 52, 5, '#ffb38a', 0.15], [382, 43, 62, 4, '#a88bff', 0.12],
+    [340, 60, 44, 3.4, '#ff8fb8', 0.18], [94, 61, 54, 3.2, '#ffd0a8', 0.14]
+  ].map(c => `<ellipse cx="${c[0]}" cy="${c[1]}" rx="${c[2]}" ry="${c[3]}" fill="${c[4]}" opacity="${c[5]}"/>`).join('');
+  // Distant searchlight beams behind the skyline.
+  const beams = [
+    [54, 26, 5, 6, '#ffe4ff', 0.10], [188, 178, 6, 2, '#bff4ff', 0.08],
+    [312, 340, 6, 4, '#ffd8ee', 0.09], [438, 468, 5, 2, '#cdb8ff', 0.08]
+  ].map(b => `<polygon points="${b[0]},${HORIZON_Y} ${b[1] - b[2]},${b[3]} ${b[1] + b[2]},${b[3]}" fill="${b[4]}" opacity="${b[5]}"/>`).join('');
+  const layers = {
+    far: { polys: [], wins: [] }, mid: { polys: [], wins: [] }, front: { polys: [], wins: [] }
+  };
+  const addTower = (layer, x0, x1, top, color, antenna, winStyle) => {
+    layer.polys.push(`<polygon points="${x0},${HORIZON_Y} ${x0},${top} ${x1},${top} ${x1},${HORIZON_Y}" fill="${color}"/>`);
+    if (antenna) {
+      const mx = ((x0 + x1) / 2).toFixed(1);
+      const ah = (3 + ((x1 - x0) % 5)).toFixed(1);
+      layer.polys.push(`<polygon points="${(+mx - 0.5).toFixed(1)},${top} ${(+mx - 0.5).toFixed(1)},${(top - ah).toFixed(1)} ${(+mx + 0.5).toFixed(1)},${(top - ah).toFixed(1)} ${(+mx + 0.5).toFixed(1)},${top}" fill="${color}"/>`);
+    }
+    if (winStyle) {
+      const cols = Math.max(1, Math.floor((x1 - x0 - 4) / 5));
+      const rows = Math.max(1, Math.floor((HORIZON_Y - top - 5) / 4.5));
+      for (let c = 0; c < cols; c++) {
+        for (let r = 0; r < rows; r++) {
+          const turn = rnd();
+          if (turn < winStyle.lit) {
+            const wx = (x0 + 2.5 + c * 5).toFixed(1);
+            const wy = (top + 3 + r * 4.5).toFixed(1);
+            const col = turn < winStyle.lit * 0.55 ? winStyle.a : (turn < winStyle.lit * 0.8 ? winStyle.b : winStyle.c);
+            layer.wins.push(`<rect x="${wx}" y="${wy}" width="2.2" height="2.6" fill="${col}" opacity="${(0.55 + rnd() * 0.35).toFixed(2)}"/>`);
+          }
+        }
+      }
+    }
+  };
+  // Far layer: dense, hazy violet towers.
+  for (let x = 0; x < 480;) {
+    const w = 11 + Math.floor(rnd() * 16);
+    const top = HORIZON_Y - (10 + rnd() * 24);
+    addTower(layers.far, x, Math.min(480, x + w), r2(top), rnd() < 0.5 ? '#2a1f5e' : '#2f2368', rnd() < 0.22, { lit: 0.16, a: '#ffd98a', b: '#b58cff', c: '#8fe6ff' });
+    x += w - 1 + Math.floor(rnd() * 3);
   }
+  // Mid layer: darker towers with lit windows.
+  for (let x = -4; x < 480;) {
+    const w = 15 + Math.floor(rnd() * 18);
+    const top = HORIZON_Y - (14 + rnd() * 23);
+    addTower(layers.mid, x, x + w, r2(top), ['#1b1547', '#20184f', '#17123e'][Math.floor(rnd() * 3)], rnd() < 0.3, { lit: 0.26, a: '#ffd166', b: '#ff8fc7', c: '#6fe7ff' });
+    x += w - 1 + Math.floor(rnd() * 4);
+  }
+  // Front layer: near-black rooftops with many warm and cool lights.
+  for (let x = -8; x < 480;) {
+    const w = 19 + Math.floor(rnd() * 22);
+    const top = HORIZON_Y - (9 + rnd() * 18);
+    addTower(layers.front, x, x + w, r2(top), ['#100d2b', '#120e30', '#0d0b26'][Math.floor(rnd() * 3)], rnd() < 0.35, { lit: 0.34, a: '#ffd166', b: '#6fe7ff', c: '#ff8fc7' });
+    x += w - 1 + Math.floor(rnd() * 6);
+  }
+  // Two rooftop billboards on the front skyline.
+  const billboards =
+    `<polygon points="64,62 92,62 92,52 64,52" fill="#1a1238"/><polygon points="67,60 89,60 89,54 67,54" fill="#ff5d8f" opacity="0.85"/>` +
+    `<polygon points="366,64 398,64 398,53 366,53" fill="#141033"/><polygon points="369,62 395,62 395,55 369,55" fill="#54f0ff" opacity="0.8"/>`;
   return Buffer.from(
     '<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360" viewBox="0 0 480 360">' +
     '<defs>' +
     '<linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">' +
-    '<stop offset="0" stop-color="#040615"/><stop offset="0.35" stop-color="#14103c"/>' +
-    '<stop offset="0.62" stop-color="#4a1f68"/><stop offset="0.82" stop-color="#b33a6e"/>' +
+    '<stop offset="0" stop-color="#040615"/><stop offset="0.30" stop-color="#15103f"/>' +
+    '<stop offset="0.55" stop-color="#47206c"/><stop offset="0.76" stop-color="#b33a6e"/>' +
     '<stop offset="1" stop-color="#ff8a5c"/></linearGradient>' +
     '<radialGradient id="sun" cx="50%" cy="40%" r="62%"><stop offset="0" stop-color="#fff3a0"/>' +
     '<stop offset="0.55" stop-color="#ffb347"/><stop offset="1" stop-color="#ff4f9a"/></radialGradient>' +
-    '<clipPath id="sunclip"><circle cx="215" cy="60" r="42"/></clipPath>' +
+    '<radialGradient id="halo"><stop offset="0" stop-color="#ff7ab8" stop-opacity="0.42"/><stop offset="1" stop-color="#ff7ab8" stop-opacity="0"/></radialGradient>' +
+    '<linearGradient id="haze" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff9a6b" stop-opacity="0"/>' +
+    '<stop offset="1" stop-color="#ff9a6b" stop-opacity="0.45"/></linearGradient>' +
+    '<clipPath id="sunclip"><circle cx="215" cy="58" r="44"/></clipPath>' +
     '<linearGradient id="vignette" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#000000" stop-opacity="0"/>' +
     '<stop offset="1" stop-color="#000000" stop-opacity="0.35"/></linearGradient>' +
     '</defs>' +
     '<rect width="480" height="360" fill="#070818"/>' +
     '<rect x="0" y="0" width="480" height="96" fill="url(#sky)"/>' +
     stars.join('') +
-    '<circle cx="215" cy="60" r="42" fill="url(#sun)"/>' +
+    clouds +
+    '<circle cx="215" cy="58" r="74" fill="url(#halo)"/>' +
+    '<circle cx="215" cy="58" r="44" fill="url(#sun)"/>' +
     '<g clip-path="url(#sunclip)">' + sunStripes + '</g>' +
-    '<polygon points="' + skylineBack + '" fill="#1a1440"/>' +
-    '<polygon points="' + skylineFront + '" fill="#100d2b"/>' +
-    skylineWindows.join('') +
+    beams +
+    layers.far.polys.join('') + layers.far.wins.join('') +
+    layers.mid.polys.join('') + layers.mid.wins.join('') +
+    layers.front.polys.join('') + layers.front.wins.join('') + billboards +
+    `<rect x="0" y="66" width="480" height="10" fill="url(#haze)"/>` +
     '<rect y="0" width="480" height="96" fill="url(#vignette)"/>' +
-    '<rect width="480" height="360" fill="none"/>' +
+    `<rect x="0" y="${HORIZON_Y}" width="480" height="284" fill="#2e2a52" opacity="1"/>` +
     '</svg>',
     'utf8'
   );
 }
+
+function r2(v) { return Math.round(v * 10) / 10; }
 
 function buildProject() {
   const blocks = buildSpriteBlocks();
@@ -3191,25 +3469,29 @@ function validateSb3(buffer) {
   const wCols = colourList('wCol');
   assert(wCols.length === wN, 'wCol length mismatch');
   assert(wN > 1200, `world should have many detailed triangles, found ${wN}`);
-  const gStart = numList('gStart'), gDet = numList('gDet'), gEnd = numList('gEnd');
+  const gStart = numList('gStart'), gDet = numList('gDet'), gNear = numList('gNear'), gEnd = numList('gEnd');
   const gNX = numList('gNX'), gNZ = numList('gNZ'), gPX = numList('gPX'), gPZ = numList('gPZ');
   assert(gStart.length === GROUPS.length, 'gStart length mismatch');
   assert(gStart.length === NB * 5, `expected ${NB * 5} wall groups, found ${gStart.length}`);
-  const groundTris = 108;
+  for (const n of ['gDet', 'gNear', 'gEnd']) assert(numList(n).length === GROUPS.length, `${n} length mismatch`);
+  const groundTris = WORLD_BUILD.groundEnd;
+  assert(groundTris === 106, `expected 106 ground triangles, found ${groundTris}`);
   assert(wN > groundTris + 500, 'world has too little geometry beyond the ground');
   for (let g = 0; g < gStart.length; g++) {
-    assert(Number.isInteger(gStart[g]) && Number.isInteger(gDet[g]) && Number.isInteger(gEnd[g]), `group ${g + 1} indices are not integers`);
-    assert(1 <= gStart[g] && gStart[g] <= gDet[g] && gDet[g] <= gEnd[g] + 1 && gEnd[g] <= wN, `group ${g + 1} index range invalid (${gStart[g]},${gDet[g]},${gEnd[g]})`);
+    assert(Number.isInteger(gStart[g]) && Number.isInteger(gDet[g]) && Number.isInteger(gNear[g]) && Number.isInteger(gEnd[g]), `group ${g + 1} indices are not integers`);
+    assert(1 <= gStart[g] && gStart[g] <= gDet[g] && gDet[g] <= gNear[g] && gNear[g] <= gEnd[g] + 1 && gEnd[g] <= wN, `group ${g + 1} index range invalid (${gStart[g]},${gDet[g]},${gNear[g]},${gEnd[g]})`);
     assert(Number.isFinite(gPX[g]) && Number.isFinite(gPZ[g]), `group ${g + 1} has bad reference point`);
     if (g === 0) assert(gStart[g] === groundTris + 1, `first wall group must start at triangle ${groundTris + 1}`);
     else assert(gStart[g] === gEnd[g - 1] + 1, `group ${g + 1} does not follow group ${g}`);
     if (g % 5 === 4) {
-      assert(gDet[g] === gStart[g], `roof group for building ${Math.floor(g / 5) + 1} must not be LOD-trimmed`);
+      assert(gDet[g] === gStart[g] && gNear[g] === gStart[g], `roof group for building ${Math.floor(g / 5) + 1} must not be LOD-trimmed`);
       assert(gEnd[g] > gStart[g], `roof group for building ${Math.floor(g / 5) + 1} is empty`);
     } else {
       assert(Math.abs(gNX[g]) + Math.abs(gNZ[g]) > 0.1, `wall group ${g + 1} has zero normal`);
-      assert(gDet[g] > gStart[g], `wall group ${g + 1} has no facade details`);
-      assert(gDet[g] <= gEnd[g] + 1, `wall group ${g + 1} detail range outside group`);
+      assert(gDet[g] > gStart[g], `wall group ${g + 1} has no mid details`);
+      assert(gDet[g] < gNear[g], `wall group ${g + 1} has no mid detail triangles`);
+      assert(gNear[g] <= gEnd[g] + 1, `wall group ${g + 1} near detail range outside group`);
+      assert(gEnd[g] - gNear[g] + 1 >= 2, `wall group ${g + 1} has no near extras`);
     }
   }
   assert(gEnd[gStart.length - 1] === wN, 'wall groups do not cover the full world mesh');
@@ -3337,7 +3619,7 @@ function validateSb3(buffer) {
     procedures: procProtos,
     procedureCalls: procCalls,
     worldTriangles: wN,
-    groundTriangles: 108,
+    groundTriangles: WORLD_BUILD.groundEnd,
     buildings: NB,
     buildingGroups: gStart.length,
     humanTriangles: humanLen,
