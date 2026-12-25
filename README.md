@@ -35,12 +35,14 @@ Node.js 18 or newer is needed. The script writes `mini-gta.sb3` in the same fold
 
 ## What is in the project
 
-**Renderer** (one hidden `Pen` sprite, 8 `run without screen refresh` custom blocks, ~2,585 blocks total)
+**Renderer** (one hidden `Pen` sprite, 9 `run without screen refresh` custom blocks, ~4,023 blocks total)
 
-- Filled triangle rasterizer: side-weighted incenter, shrinking round-capped pen strokes (scaled from the vertex opposite the shortest side), then a thin outline. No wireframe: every wall, roof, car panel, limb and prop is solid-filled.
-- Near-plane clipping in camera space (6 cases), perspective projection (`FOCAL = 250`), pitch (`22°`) and screen-space backface culling.
+- Filled triangle rasterizer: side-weighted incenter, shrinking round-capped pen strokes (scaled from the vertex opposite the shortest side), then a 3 px outline to close seams. No wireframe: every wall, roof, car panel, limb and prop is solid-filled.
+- Off-screen protection: any projected triangle that leaves the stage goes through `clip tri`, a screen-space Sutherland-Hodgman clipper with a triangle-fan fill. All pen work stays inside a small margin around the stage (x -258..258, y -198..198), so pen sizes stay below about 220 and no stroke can streak across the view. Triangles completely outside the box are skipped.
+- Near-plane clipping in camera space (all 6 cases), perspective projection (`FOCAL = 250`), pitch (`22°`) and screen-space backface culling.
 - Painter-order sort over 19 objects, per-wall-group visibility culling for buildings, and two level-of-detail tiers (full facade detail within 31 units, shell only beyond).
-- Follow camera with building collision so walls do not block the view; pulls in and lowers when space is tight.
+- Follow camera with 8 pull-in steps and line-of-sight checks against every building: it never comes closer than 2.2 units on foot or 3.6 units in a car, and stays raised as it pulls in. If every distance is blocked it switches to a raised overhead view instead of entering a wall or car.
+- Contact shadows under cars and people.
 - Minimap with buildings, delivery stops, both cars, police, pedestrians and the player.
 
 **City**
@@ -57,13 +59,13 @@ Node.js 18 or newer is needed. The script writes `mini-gta.sb3` in the same fold
 
 **Project structure**
 
-- Stage owns all 231 variables and 73 lists, the `Neon Sky` SVG backdrop, the Pen extension and 4 HUD monitors (`money`, `health`, `wanted`, `message`).
+- Stage owns all 251 variables and 77 lists, the `Neon Sky` SVG backdrop, the Pen extension and 4 HUD monitors (`money`, `health`, `wanted`, `message`).
 - `Pen` sprite owns no variables or lists, is hidden, and has no drawing code outside the warp custom blocks.
-- 8 warp procedures: `fill tri`, `raster tri`, `draw world`, `draw building`, `draw car`, `draw human`, `draw beacon`, `render frame`.
+- 9 warp procedures: `fill tri`, `clip tri`, `raster tri`, `draw world`, `draw building`, `draw car`, `draw human`, `draw beacon`, `render frame`.
 
 ## Performance notes
 
-The game redraws the whole scene with pen strokes every frame, so it is heavy for the Scratch VM. The headless `scratch-vm` test run takes roughly 80-100 ms per frame in Node.js (about 5,000-8,000 pen strokes per frame). Scratch 3 Desktop/Web works, but **TurboWarp** is recommended if you want the smoothest frame rate. Rendering output is the same.
+The game redraws the whole scene with pen strokes every frame, so it is heavy for the Scratch VM. The headless `scratch-vm` test run takes roughly 95-130 ms per frame in Node.js (about 2,200-6,000 pen strokes per frame after off-screen clipping). Scratch 3 Desktop/Web works, but **TurboWarp** is recommended if you want the smoothest frame rate. Rendering output is the same.
 
 ## Testing
 
@@ -71,14 +73,14 @@ The generator's built-in validator runs on every build. It checks:
 
 - valid Scratch 3 zip, assets and MD5 costume names, 2 targets (`Stage`, `Pen`), pen extension and hidden Pen sprite;
 - every block link, parent, input, shadow and variable/list reference, with no orphan blocks;
-- all 8 custom blocks are warp, have matching prototypes, and are called;
+- all 9 custom blocks are warp, have matching prototypes, and are called;
 - HUD variables and monitors;
 - mesh list lengths, wall groups, palette sizes, non-degenerate triangles and required gameplay lists.
 
-The project was also run in a headless `scratch-vm` harness using a recording fake pen renderer (walking, both cars, delivery, wanted levels, police chase/ram/busted, crashes/wrecked and exit/enter), and the recorded pen strokes were rasterized to check the visual output.
+The project was also run in a headless `scratch-vm` harness using a recording fake pen renderer (walking, both cars, delivery, wanted levels, police chase/ram/busted, crashes/wrecked and exit/enter plus an 860-frame stress run that walks into walls and drives around town). The stress run checks that every pen stroke stays within x -258..258 and y -198..198, pen sizes stay at or below 220, and the follow camera never sits inside a building or closer than its minimum distance. The recorded pen strokes were rasterized to check the visual output.
 
 ## How the filled triangles work
 
-Each triangle is projected and clipped in the `raster tri` custom block, which calls `fill tri`. `fill tri` moves the pen to the triangle's incenter without drawing, puts the pen down to stamp the incircle, then repeats a shrinking tripod of thick round-capped strokes toward the incenter. A final thin outline closes any edge seam. Layer count and scaling come from the triangle's inradius and longest vertex distance, so small distant triangles use few strokes while large near triangles stay solid.
+Each triangle is projected and clipped against the near plane in the `raster tri` custom block. Small on-screen triangles go straight to `fill tri`; triangles that reach past the stage edge go to `clip tri` first, which trims the shape to the screen box and fills the resulting polygon as a fan of triangles. `fill tri` moves the pen to the triangle's incenter without drawing, puts the pen down to stamp the incircle, then repeats a shrinking tripod of thick round-capped strokes toward the incenter. A final 3 px outline closes any edge seam. Layer positions move from each vertex toward the incenter, so each layer stays inside the original triangle. Layer count and scaling come from the triangle's inradius and longest vertex distance, so small distant triangles use few strokes while large near triangles stay solid.
 
 The research behind the approach came from Scratch filled-polygon pen projects (Azex-style incircle fillers): Scratch has no native filled-polygon block, so filled triangles are made by stamping or stroking with a large round pen.

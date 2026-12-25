@@ -775,8 +775,8 @@ const VARIABLE_DEFAULTS = {
   camX: 0, camY: 5.2, camZ: -10.8,
   camSin: 0, camCos: 1,
   pitchSin: Math.sin(PITCH_DEG * Math.PI / 180), pitchCos: Math.cos(PITCH_DEG * Math.PI / 180),
-  camBaseDist: 8.6, camBaseH: 5.2, camTry: 8.6, camBlocked: 1, camHit: 0,
-  candX: 0, candZ: 0, midX: 0, midZ: 0, camDist: 8.6,
+  camBaseDist: 8.6, camBaseH: 5.2, camTry: 8.6, camStep: 0.9142857, camDone: 0, camHit: 0,
+  candX: 0, candZ: 0, midX: 0, midZ: 0, camSx: 0, camSz: 0, camDist: 8.6,
 
   // Control and physics helpers
   moveStep: 0, steerStep: 0, speedBefore: 0, newX: 0, newZ: 0, blocked: 0,
@@ -797,6 +797,7 @@ const VARIABLE_DEFAULTS = {
   eAx: 0, eAy: 0, eBx: 0, eBy: 0, eCx: 0, eCy: 0, eArea: 0,
   rAx: 0, rAy: 0, rAz: 0, rBx: 0, rBy: 0, rBz: 0, rCx: 0, rCy: 0, rCz: 0,
   clT: 0, clP1x: 0, clP1y: 0, clP2x: 0, clP2y: 0,
+  clN: 0, clN2: 0, clI: 0, clK: 0, clPrevX: 0, clPrevY: 0, clCurX: 0, clCurY: 0, clPrevIn: 0, clCurIn: 0, clT2: 0,
 
   // World triangle loop
   wIdx: 0, wDx: 0, wDy: 0, wDz: 0, wXc: 0, wZ0: 0,
@@ -811,6 +812,7 @@ const VARIABLE_DEFAULTS = {
   cLx: 0, cLy: 0, cLz: 0, cDy: 0, cDz: 0, cRy: 0, cRz: 0, cWx: 0, cWy: 0, cWz: 0,
   ctDx: 0, ctDy: 0, ctDz: 0, ctX: 0, ctZ0: 0,
   caAx: 0, caAy: 0, caAz: 0, caBx: 0, caBy: 0, caBz: 0, caCx: 0, caCy: 0, caCz: 0,
+  caDx: 0, caDy: 0, caDz: 0,
 
   // Human renderer
   hhSc: 1, hhSs: 0, hhSwing: 0, hhCs: 1, hhSn: 0, hPalBase: 0, hIdx: 0,
@@ -818,6 +820,7 @@ const VARIABLE_DEFAULTS = {
   hDy: 0, hRy: 0, hRz: 0, hWx: 0, hWy: 0, hWz: 0,
   htDx: 0, htDy: 0, htDz: 0, htX: 0, htZ0: 0,
   haAx: 0, haAy: 0, haAz: 0, haBx: 0, haBy: 0, haBz: 0, haCx: 0, haCy: 0, haCz: 0,
+  haDx: 0, haDy: 0, haDz: 0,
 
   // Beacon renderer
   mSc: 1, mSs: 0, mBob: 0, mIdx: 0, mPartV: 0, mLx: 0, mLy: 0, mLz: 0,
@@ -908,7 +911,10 @@ function buildListValues() {
     pYaw: PEDESTRIANS.map(p => r3(p.yaw)),
     pPhase: PEDESTRIANS.map(p => r3(p.phase)),
     objDist: new Array(N_OBJ).fill(0),
-    sortIdx: Array.from({ length: N_OBJ }, (_, i) => i + 1)
+    sortIdx: Array.from({ length: N_OBJ }, (_, i) => i + 1),
+
+    // screen-space 2D clipper polygon buffers
+    clX: [0, 0, 0], clY: [0, 0, 0], clX2: [0, 0, 0], clY2: [0, 0, 0]
   };
   return vals;
 }
@@ -995,6 +1001,8 @@ const argRep = name => expr('argument_reporter_string_number', {}, { VALUE: [nam
 const setV = (name, value) => stmt('data_setvariableto', { VALUE: value }, { VARIABLE: varField(name) });
 const changeV = (name, value) => stmt('data_changevariableby', { VALUE: value }, { VARIABLE: varField(name) });
 const setList = (listName, index, value) => stmt('data_replaceitemoflist', { INDEX: index, ITEM: value }, { LIST: listField(listName) });
+const addToList = (listName, value) => stmt('data_addtolist', { ITEM: value }, { LIST: listField(listName) });
+const deleteAllList = listName => stmt('data_deletealloflist', {}, { LIST: listField(listName) });
 const ifThen = (condition, body) => stmt('control_if', { CONDITION: condition, SUBSTACK: body });
 const ifElse = (condition, body, elseBody) => stmt('control_if_else', { CONDITION: condition, SUBSTACK: body, SUBSTACK2: elseBody });
 const repeat = (times, body) => stmt('control_repeat', { TIMES: times, SUBSTACK: body });
@@ -1030,7 +1038,8 @@ const NUMERIC_SLOTS = new Set([
   'pen_setPenSizeTo.SIZE',
   'data_changevariableby.VALUE',
   'data_itemoflist.INDEX',
-  'data_replaceitemoflist.INDEX'
+  'data_replaceitemoflist.INDEX',
+  'data_addtolist.ITEM'
 ]);
 
 function slotShadow(opcode, inputName) {
@@ -1202,6 +1211,8 @@ function callProc(proc, values) {
 
 const PLAYER_R = 0.62;
 const CAR_R = 1.24;
+// Screen-space clipping box (Scratch stage is x -240..240, y -180..180).
+const CLIP_L = -258, CLIP_R = 258, CLIP_B = -198, CLIP_T = 198;
 const ENTER_R2 = 16;          // 4.0^2, car entry radius
 const MARKER_R2 = 6.76;       // 2.6^2, delivery radius
 const HORIZON_GROUND_TOP = 104;
@@ -1217,6 +1228,12 @@ const rasterArgs = [
   { id: 'ra_bx', name: 'bx' }, { id: 'ra_by', name: 'by' }, { id: 'ra_bz', name: 'bz' },
   { id: 'ra_cx', name: 'cx' }, { id: 'ra_cy', name: 'cy' }, { id: 'ra_cz', name: 'cz' },
   { id: 'ra_colour', name: 'colour' }
+];
+const clipTriArgs = [
+  { id: 'cf_ax', name: 'ax' }, { id: 'cf_ay', name: 'ay' },
+  { id: 'cf_bx', name: 'bx' }, { id: 'cf_by', name: 'by' },
+  { id: 'cf_cx', name: 'cx' }, { id: 'cf_cy', name: 'cy' },
+  { id: 'cf_colour', name: 'colour' }
 ];
 const worldArgs = [{ id: 'dw_from', name: 'fromI' }, { id: 'dw_to', name: 'toI' }];
 const buildingArgs = [{ id: 'db_index', name: 'bIndex' }];
@@ -1285,7 +1302,7 @@ function fillTriBody() {
             setV('fLayer', mul(V('fLayer'), V('fTmp')))
           ])
         ]),
-        setPenSize(lit(2.5)),
+        setPenSize(lit(3.0)),
         gotoXY(X1, Y1),
         gotoXY(X2, Y2),
         gotoXY(X3, Y3),
@@ -1311,6 +1328,25 @@ function rasterTriBody() {
   const emit = (a, b, c) => {
     const projX = p => p.flat ? mul(p.x, lit(FOCAL)) : div(mul(p.x, lit(FOCAL)), p.z);
     const projY = p => p.flat ? mul(p.y, lit(FOCAL)) : div(mul(p.y, lit(FOCAL)), p.z);
+    // Keep every pen stroke on or near the stage: clip large projected triangles
+    // to a screen-space box before filling. This also caps pen sizes.
+    const inBox = (val, bound, keepGreater) => keepGreater
+      ? not(lt(val, lit(bound)))
+      : not(gt(val, lit(bound)));
+    const allInside = andAll(
+      inBox(V('eAx'), CLIP_L, true), inBox(V('eAx'), CLIP_R, false),
+      inBox(V('eAy'), CLIP_B, true), inBox(V('eAy'), CLIP_T, false),
+      inBox(V('eBx'), CLIP_L, true), inBox(V('eBx'), CLIP_R, false),
+      inBox(V('eBy'), CLIP_B, true), inBox(V('eBy'), CLIP_T, false),
+      inBox(V('eCx'), CLIP_L, true), inBox(V('eCx'), CLIP_R, false),
+      inBox(V('eCy'), CLIP_B, true), inBox(V('eCy'), CLIP_T, false)
+    );
+    const allOutside = orAll(
+      andAll(lt(V('eAx'), lit(CLIP_L)), lt(V('eBx'), lit(CLIP_L)), lt(V('eCx'), lit(CLIP_L))),
+      andAll(gt(V('eAx'), lit(CLIP_R)), gt(V('eBx'), lit(CLIP_R)), gt(V('eCx'), lit(CLIP_R))),
+      andAll(lt(V('eAy'), lit(CLIP_B)), lt(V('eBy'), lit(CLIP_B)), lt(V('eCy'), lit(CLIP_B))),
+      andAll(gt(V('eAy'), lit(CLIP_T)), gt(V('eBy'), lit(CLIP_T)), gt(V('eCy'), lit(CLIP_T)))
+    );
     return [
       setV('eAx', projX(a)), setV('eAy', projY(a)),
       setV('eBx', projX(b)), setV('eBy', projY(b)),
@@ -1320,10 +1356,19 @@ function rasterTriBody() {
         mul(sub(V('eBy'), V('eAy')), sub(V('eCx'), V('eAx')))
       )),
       ifThen(gt(V('eArea'), lit(0.35)), [
-        callProc(FILL_TRI, {
-          x1: V('eAx'), y1: V('eAy'), x2: V('eBx'), y2: V('eBy'),
-          x3: V('eCx'), y3: V('eCy'), colour: V('triColor')
-        })
+        ifElse(allInside, [
+          callProc(FILL_TRI, {
+            x1: V('eAx'), y1: V('eAy'), x2: V('eBx'), y2: V('eBy'),
+            x3: V('eCx'), y3: V('eCy'), colour: V('triColor')
+          })
+        ], [
+          ifThen(not(allOutside), [
+            callProc(CLIP_FILL, {
+              ax: V('eAx'), ay: V('eAy'), bx: V('eBx'), by: V('eBy'),
+              cx: V('eCx'), cy: V('eCy'), colour: V('triColor')
+            })
+          ])
+        ])
       ])
     ];
   };
@@ -1377,7 +1422,7 @@ function rasterTriBody() {
     ]
   };
 
-  const clipTree = ifThen(behind('A'), [
+  const clipTree = ifElse(behind('A'), [
     ifElse(behind('B'), [
       ifThen(front('C'), caseBody.c4)
     ], [
@@ -1398,6 +1443,92 @@ function rasterTriBody() {
       ...emit(G('A'), G('B'), G('C'))
     ], [
       ifThen(orAll(front('A'), front('B'), front('C')), [clipTree])
+    ])
+  ];
+}
+
+function clipTriBody() {
+  // Sutherland-Hodgman clipper against the screen box, then a triangle fan fill.
+  const curX = i => itemOf('clX', V(i));
+  const curY = i => itemOf('clY', V(i));
+  const outX = i => itemOf('clX2', V(i));
+  const outY = i => itemOf('clY2', V(i));
+  const passes = [];
+  const addPass = (axis, bound, keepGreater) => {
+    const inside = (xExpr, yExpr) => {
+      const value = axis === 'x' ? xExpr : yExpr;
+      return keepGreater ? not(lt(value, lit(bound))) : not(gt(value, lit(bound)));
+    };
+    const intersection = axis === 'x' ? [
+      setV('clT2', div(sub(lit(bound), V('clPrevX')), sub(V('clCurX'), V('clPrevX')))),
+      addToList('clX2', lit(bound)),
+      addToList('clY2', add(V('clPrevY'), mul(sub(V('clCurY'), V('clPrevY')), V('clT2'))))
+    ] : [
+      setV('clT2', div(sub(lit(bound), V('clPrevY')), sub(V('clCurY'), V('clPrevY')))),
+      addToList('clX2', add(V('clPrevX'), mul(sub(V('clCurX'), V('clPrevX')), V('clT2')))),
+      addToList('clY2', lit(bound))
+    ];
+    passes.push(
+      deleteAllList('clX2'), deleteAllList('clY2'),
+      setV('clN2', lit(0)),
+      setV('clI', lit(1)),
+      setV('clPrevX', curX('clN')),
+      setV('clPrevY', curY('clN')),
+      setV('clPrevIn', lit(0)),
+      ifThen(inside(V('clPrevX'), V('clPrevY')), [setV('clPrevIn', lit(1))]),
+      repeat(V('clN'), [
+        setV('clCurX', curX('clI')),
+        setV('clCurY', curY('clI')),
+        setV('clCurIn', lit(0)),
+        ifThen(inside(V('clCurX'), V('clCurY')), [setV('clCurIn', lit(1))]),
+        ifThen(not(eq(V('clCurIn'), V('clPrevIn'))), [
+          ...intersection,
+          changeV('clN2', lit(1))
+        ]),
+        ifThen(eq(V('clCurIn'), lit(1)), [
+          addToList('clX2', V('clCurX')),
+          addToList('clY2', V('clCurY')),
+          changeV('clN2', lit(1))
+        ]),
+        setV('clPrevX', V('clCurX')),
+        setV('clPrevY', V('clCurY')),
+        setV('clPrevIn', V('clCurIn')),
+        changeV('clI', lit(1))
+      ]),
+      deleteAllList('clX'), deleteAllList('clY'),
+      setV('clK', lit(1)),
+      repeat(V('clN2'), [
+        addToList('clX', outX('clK')),
+        addToList('clY', outY('clK')),
+        changeV('clK', lit(1))
+      ]),
+      setV('clN', V('clN2'))
+    );
+  };
+  addPass('x', CLIP_L, true);
+  addPass('x', CLIP_R, false);
+  addPass('y', CLIP_B, true);
+  addPass('y', CLIP_T, false);
+  const fanTri = (x1, y1, x2, y2, x3, y3) => callProc(FILL_TRI, {
+    x1, y1, x2, y2, x3, y3, colour: argRep('colour')
+  });
+  return [
+    deleteAllList('clX'), deleteAllList('clY'),
+    addToList('clX', argRep('ax')), addToList('clY', argRep('ay')),
+    addToList('clX', argRep('bx')), addToList('clY', argRep('by')),
+    addToList('clX', argRep('cx')), addToList('clY', argRep('cy')),
+    setV('clN', lit(3)),
+    ...passes,
+    ifThen(gt(V('clN'), lit(2)), [
+      setV('clK', lit(2)),
+      repeat(sub(V('clN'), lit(2)), [
+        fanTri(
+          itemOf('clX', lit(1)), itemOf('clY', lit(1)),
+          itemOf('clX', V('clK')), itemOf('clY', V('clK')),
+          itemOf('clX', add(V('clK'), lit(1))), itemOf('clY', add(V('clK'), lit(1)))
+        ),
+        changeV('clK', lit(1))
+      ])
     ])
   ];
 }
@@ -1491,6 +1622,19 @@ function carVertexStmts(n, out) {
 
 function drawCarBody() {
   const model = argRep('model');
+  // Soft contact shadow on the road, drawn before the body.
+  const shadowCorner = (lx, lz, out) => camProjectStmts(
+    add(V('ccX'), add(mul(lit(lx), V('ccSc')), mul(lit(lz), V('ccSs')))),
+    lit(0.05),
+    add(V('ccZ'), add(sub(lit(0), mul(lit(lx), V('ccSs'))), mul(lit(lz), V('ccSc')))),
+    out, 'ct', 'ctX'
+  );
+  const shadowTri = (p, q, r) => callProc(RASTER_TRI, {
+    ax: V(p + 'x'), ay: V(p + 'y'), az: V(p + 'z'),
+    bx: V(q + 'x'), by: V(q + 'y'), bz: V(q + 'z'),
+    cx: V(r + 'x'), cy: V(r + 'y'), cz: V(r + 'z'),
+    colour: lit('#17142e')
+  });
   const loop = [
     setV('cPartV', itemOf('cPart', V('cIdx'))),
     ifElse(eq(V('cPartV'), lit(0)), [
@@ -1524,6 +1668,12 @@ function drawCarBody() {
     setV('ccCs', cosOf(itemOf('carSpin', model))),
     setV('ccSn', sinOf(itemOf('carSpin', model))),
     setV('ccPal', mul(sub(model, lit(1)), lit(10))),
+    ...shadowCorner(-1.25, -2.25, 'caA'),
+    ...shadowCorner(1.25, -2.25, 'caB'),
+    ...shadowCorner(1.25, 2.25, 'caC'),
+    ...shadowCorner(-1.25, 2.25, 'caD'),
+    shadowTri('caA', 'caB', 'caC'),
+    shadowTri('caA', 'caC', 'caD'),
     setV('cIdx', itemOf('carStart', model)),
     setV('cTo', itemOf('carEnd', model)),
     repeat(add(sub(V('cTo'), V('cIdx')), lit(1)), loop)
@@ -1546,6 +1696,19 @@ function humanVertexStmts(n, out) {
 }
 
 function drawHumanBody() {
+  // Contact shadow on the ground below the feet.
+  const shadowCorner = (lx, lz, out) => camProjectStmts(
+    add(argRep('hpx'), add(mul(lit(lx), V('hhSc')), mul(lit(lz), V('hhSs')))),
+    lit(0.05),
+    add(argRep('hpz'), add(sub(lit(0), mul(lit(lx), V('hhSs'))), mul(lit(lz), V('hhSc')))),
+    out, 'ht', 'htX'
+  );
+  const shadowTri = (p, q, r) => callProc(RASTER_TRI, {
+    ax: V(p + 'x'), ay: V(p + 'y'), az: V(p + 'z'),
+    bx: V(q + 'x'), by: V(q + 'y'), bz: V(q + 'z'),
+    cx: V(r + 'x'), cy: V(r + 'y'), cz: V(r + 'z'),
+    colour: lit('#17142e')
+  });
   const loop = [
     setV('hPartV', itemOf('hPart', V('hIdx'))),
     ifElse(eq(V('hPartV'), lit(0)), [
@@ -1584,6 +1747,12 @@ function drawHumanBody() {
     setV('hhCs', cosOf(V('hhSwing'))),
     setV('hhSn', sinOf(V('hhSwing'))),
     setV('hPalBase', mul(sub(argRep('hpal'), lit(1)), lit(7))),
+    ...shadowCorner(0.66, 0, 'haA'),
+    ...shadowCorner(0, 0.5, 'haB'),
+    ...shadowCorner(-0.66, 0, 'haC'),
+    ...shadowCorner(0, -0.5, 'haD'),
+    shadowTri('haA', 'haB', 'haC'),
+    shadowTri('haA', 'haC', 'haD'),
     setV('hIdx', lit(1)),
     repeat(lit(HUMAN_COUNT), loop)
   ];
@@ -1711,14 +1880,14 @@ function renderFrameBody() {
   const S = [];
   S.push(
     penUpS(), penClearS(),
-    // Screen-filling plaza base below the horizon.
+    // Screen-filling plaza base below the horizon (kept inside the clip box).
     callProc(FILL_TRI, {
-      x1: lit(-320), y1: lit(-220), x2: lit(320), y2: lit(-220),
-      x3: lit(320), y3: lit(HORIZON_GROUND_TOP), colour: lit(COLORS.plaza)
+      x1: lit(CLIP_L), y1: lit(CLIP_B), x2: lit(CLIP_R), y2: lit(CLIP_B),
+      x3: lit(CLIP_R), y3: lit(HORIZON_GROUND_TOP), colour: lit(COLORS.plaza)
     }),
     callProc(FILL_TRI, {
-      x1: lit(-320), y1: lit(-220), x2: lit(320), y2: lit(HORIZON_GROUND_TOP),
-      x3: lit(-320), y3: lit(HORIZON_GROUND_TOP), colour: lit(COLORS.plaza)
+      x1: lit(CLIP_L), y1: lit(CLIP_B), x2: lit(CLIP_R), y2: lit(HORIZON_GROUND_TOP),
+      x3: lit(CLIP_L), y3: lit(HORIZON_GROUND_TOP), colour: lit(COLORS.plaza)
     }),
     // Ground details: roads, curbs, crossings and lane lines.
     callProc(DRAW_WORLD, { fromI: lit(1), toI: lit(WORLD_BUILD.groundEnd) })
@@ -1841,12 +2010,13 @@ function renderFrameBody() {
 }
 
 // Procedure objects are filled in by defineRenderer().
-let FILL_TRI = null, RASTER_TRI = null, DRAW_WORLD = null;
+let FILL_TRI = null, CLIP_FILL = null, RASTER_TRI = null, DRAW_WORLD = null;
 let DRAW_BUILDING = null, DRAW_CAR = null, DRAW_HUMAN = null, DRAW_BEACON = null, RENDER_FRAME = null;
 
 function defineRenderer(c) {
   FILL_TRI = c.defineProcedure({ proccode: 'fill tri %s %s %s %s %s %s %s', args: fillTriArgs, x: 40, y: 760 });
-  RASTER_TRI = c.defineProcedure({ proccode: 'raster tri %s %s %s %s %s %s %s %s %s %s', args: rasterArgs, x: 40, y: 1320 });
+  CLIP_FILL = c.defineProcedure({ proccode: 'clip tri %s %s %s %s %s %s %s', args: clipTriArgs, x: 40, y: 1120 });
+  RASTER_TRI = c.defineProcedure({ proccode: 'raster tri %s %s %s %s %s %s %s %s %s %s', args: rasterArgs, x: 40, y: 1480 });
   DRAW_WORLD = c.defineProcedure({ proccode: 'draw world %s %s', args: worldArgs, x: 40, y: 1900 });
   DRAW_BUILDING = c.defineProcedure({ proccode: 'draw building %s', args: buildingArgs, x: 40, y: 2080 });
   DRAW_CAR = c.defineProcedure({ proccode: 'draw car %s', args: carArgs, x: 40, y: 2240 });
@@ -1856,6 +2026,7 @@ function defineRenderer(c) {
 
   const bodies = [
     [FILL_TRI, fillTriBody()],
+    [CLIP_FILL, clipTriBody()],
     [RASTER_TRI, rasterTriBody()],
     [DRAW_WORLD, drawWorldBody()],
     [DRAW_BUILDING, drawBuildingBody()],
@@ -2012,12 +2183,18 @@ function driveBranch() {
 const CAMERA_FOLLOW = [
   setV('camBaseDist', lit(8.6)),
   setV('camBaseH', lit(5.2)),
-  ifThen(eq(V('inCar'), lit(1)), [setV('camBaseDist', lit(10.4)), setV('camBaseH', lit(5.9))]),
-  ifThen(eq(V('inCar'), lit(2)), [setV('camBaseDist', lit(10.8)), setV('camBaseH', lit(6.3))]),
+  setV('camStep', lit(0.9142857)),
+  // Car cameras stay at least 3.6 units behind the car center so the view is never inside the body.
+  ifThen(eq(V('inCar'), lit(1)), [
+    setV('camBaseDist', lit(10.4)), setV('camBaseH', lit(5.9)), setV('camStep', lit(0.9714286))
+  ]),
+  ifThen(eq(V('inCar'), lit(2)), [
+    setV('camBaseDist', lit(10.8)), setV('camBaseH', lit(6.3)), setV('camStep', lit(1.0285714))
+  ]),
   setV('camTry', V('camBaseDist')),
-  setV('camBlocked', lit(1)),
-  repeat(lit(6), [
-    ifThen(eq(V('camBlocked'), lit(1)), [
+  setV('camDone', lit(0)),
+  repeat(lit(8), [
+    ifThen(eq(V('camDone'), lit(0)), [
       setV('candX', sub(V('actorX'), mul(sinOf(V('actorYaw')), V('camTry')))),
       setV('candZ', sub(V('actorZ'), mul(cosOf(V('actorYaw')), V('camTry')))),
       setV('midX', mul(add(V('actorX'), V('candX')), lit(0.5))),
@@ -2026,18 +2203,19 @@ const CAMERA_FOLLOW = [
       ifThen(or(gt(absOf(V('candX')), lit(WORLD_LIMIT + 4)), gt(absOf(V('candZ')), lit(WORLD_LIMIT + 4))), [
         setV('camHit', lit(1))
       ]),
-      setV('i', lit(1)),
-      repeat(lit(NB), [
-        ifThen(and(
-          lt(absOf(sub(V('candX'), itemOf('bx', V('i')))), add(div(itemOf('bw', V('i')), lit(2)), lit(0.55))),
-          lt(absOf(sub(V('candZ'), itemOf('bz', V('i')))), add(div(itemOf('bd', V('i')), lit(2)), lit(0.55)))
-        ), [setV('camHit', lit(1))]),
-        ifThen(and(
-          lt(absOf(sub(V('midX'), itemOf('bx', V('i')))), add(div(itemOf('bw', V('i')), lit(2)), lit(0.45))),
-          lt(absOf(sub(V('midZ'), itemOf('bz', V('i')))), add(div(itemOf('bd', V('i')), lit(2)), lit(0.45)))
-        ), [setV('camHit', lit(1))]),
-        changeV('i', lit(1))
-      ]),
+      // Sample four points along the camera line and test every building box.
+      ...([0.34, 0.56, 0.78, 1.0].map(t => [
+        setV('camSx', add(V('actorX'), mul(sub(V('candX'), V('actorX')), lit(t)))),
+        setV('camSz', add(V('actorZ'), mul(sub(V('candZ'), V('actorZ')), lit(t)))),
+        setV('i', lit(1)),
+        repeat(lit(NB), [
+          ifThen(and(
+            lt(absOf(sub(V('camSx'), itemOf('bx', V('i')))), add(div(itemOf('bw', V('i')), lit(2)), lit(0.78))),
+            lt(absOf(sub(V('camSz'), itemOf('bz', V('i')))), add(div(itemOf('bd', V('i')), lit(2)), lit(0.78)))
+          ), [setV('camHit', lit(1))]),
+          changeV('i', lit(1))
+        ])
+      ]).flat()),
       // On foot, parked and chasing cars also block the camera line of sight.
       ifThen(eq(V('inCar'), lit(0)), [
         setV('i', lit(1)),
@@ -2054,18 +2232,24 @@ const CAMERA_FOLLOW = [
         ])
       ]),
       ifElse(eq(V('camHit'), lit(0)), [
-        setV('camBlocked', lit(0))
+        setV('camDone', lit(1))
       ], [
-        changeV('camTry', lit(-1.8))
+        changeV('camTry', sub(lit(0), V('camStep')))
       ])
     ])
   ]),
-  ifThen(lt(V('camTry'), lit(1.4)), [setV('camTry', lit(1.4))]),
-  ifThen(eq(V('camBlocked'), lit(1)), [setV('camTry', lit(0.6))]),
-  setV('camX', sub(V('actorX'), mul(sinOf(V('actorYaw')), V('camTry')))),
-  setV('camZ', sub(V('actorZ'), mul(cosOf(V('actorYaw')), V('camTry')))),
-  setV('camDist', V('camTry')),
-  setV('camY', mul(V('camBaseH'), add(lit(0.45), mul(lit(0.55), div(V('camTry'), V('camBaseDist')))))),
+  ifElse(eq(V('camDone'), lit(1)), [
+    setV('camX', sub(V('actorX'), mul(sinOf(V('actorYaw')), V('camTry')))),
+    setV('camZ', sub(V('actorZ'), mul(cosOf(V('actorYaw')), V('camTry')))),
+    setV('camDist', V('camTry')),
+    setV('camY', mul(V('camBaseH'), add(lit(0.78), mul(lit(0.22), div(V('camTry'), V('camBaseDist'))))))
+  ], [
+    // Tight spot: look forward from above the actor, clear of walls and cars.
+    setV('camX', V('actorX')),
+    setV('camZ', V('actorZ')),
+    setV('camDist', lit(0)),
+    setV('camY', add(V('camBaseH'), lit(1.2)))
+  ]),
   setV('camSin', sinOf(V('actorYaw'))),
   setV('camCos', cosOf(V('actorYaw')))
 ];
@@ -2669,6 +2853,7 @@ const ALLOWED_OPCODES = new Set([
   'argument_reporter_string_number', 'argument_reporter_boolean',
   'control_if', 'control_if_else', 'control_repeat', 'control_forever',
   'data_setvariableto', 'data_changevariableby', 'data_itemoflist', 'data_replaceitemoflist',
+  'data_addtolist', 'data_deletealloflist',
   'operator_add', 'operator_subtract', 'operator_multiply', 'operator_divide', 'operator_mod',
   'operator_equals', 'operator_lt', 'operator_gt', 'operator_and', 'operator_or', 'operator_not',
   'operator_mathop', 'operator_round',
@@ -2827,7 +3012,7 @@ function validateSb3(buffer) {
       if (b.opcode === 'data_setvariableto' || b.opcode === 'data_changevariableby') {
         assert(fName === 'VARIABLE' && stageVars[field[1]] && stageVars[field[1]][0] === field[0], `bad variable field in ${id}`);
       }
-      if (b.opcode === 'data_itemoflist' || b.opcode === 'data_replaceitemoflist') {
+      if (b.opcode === 'data_itemoflist' || b.opcode === 'data_replaceitemoflist' || b.opcode === 'data_addtolist' || b.opcode === 'data_deletealloflist') {
         assert(fName === 'LIST' && stageLists[field[1]] && stageLists[field[1]][0] === field[0], `bad list field in ${id}`);
         listRefs++;
       }
@@ -2907,7 +3092,7 @@ function validateSb3(buffer) {
     assert(!protos.has(m.proccode), `duplicate procedure ${m.proccode}`);
     protos.set(m.proccode, { id, argIds, argNames, warp: m.warp, called: 0 });
   }
-  assert(procProtos === 8, `expected 8 custom blocks, found ${procProtos}`);
+  assert(procProtos === 9, `expected 9 custom blocks, found ${procProtos}`);
 
   for (const [id, b] of Object.entries(blocks)) {
     if (b.opcode === 'procedures_definition') {
@@ -2937,6 +3122,7 @@ function validateSb3(buffer) {
   for (const [code, p] of protos) assert(p.called > 0, `procedure "${code}" is never called`);
   const expectedProcCodes = [
     'fill tri %s %s %s %s %s %s %s',
+    'clip tri %s %s %s %s %s %s %s',
     'raster tri %s %s %s %s %s %s %s %s %s %s',
     'draw world %s %s',
     'draw building %s',
@@ -2952,8 +3138,8 @@ function validateSb3(buffer) {
   for (const need of [
     'event_whenflagclicked', 'event_whenkeypressed', 'procedures_definition', 'procedures_call',
     'pen_penUp', 'pen_penDown', 'pen_clear', 'pen_setPenColorToColor', 'pen_setPenSizeTo',
-    'motion_gotoxy', 'sensing_keypressed', 'data_replaceitemoflist', 'control_forever', 'control_repeat',
-    'looks_hide'
+    'motion_gotoxy', 'sensing_keypressed', 'data_replaceitemoflist', 'data_addtolist', 'data_deletealloflist',
+    'control_forever', 'control_repeat', 'looks_hide'
   ]) {
     assert(opcodesUsed.has(need), `project does not use required block ${need}`);
   }
@@ -3080,6 +3266,7 @@ function validateSb3(buffer) {
   assert(numList('pX').length === NPED && numList('pZ').length === NPED, 'ped position lists length mismatch');
   assert(numList('pYaw').length === NPED && numList('pPhase').length === NPED, 'ped angle lists length mismatch');
   assert(numList('objDist').length === N_OBJ && numList('sortIdx').length === N_OBJ, 'object sort list length mismatch');
+  for (const n of ['clX', 'clY', 'clX2', 'clY2']) assert(numList(n).length >= 3, `clip buffer list ${n} is missing`);
   assert(N_OBJ === NB + 4 + NPED + 1, 'object count mismatch');
   assert(NPED >= 4, 'not enough pedestrians');
 
