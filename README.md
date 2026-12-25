@@ -35,13 +35,14 @@ Node.js 18 or newer is needed. The script writes `mini-gta.sb3` in the same fold
 
 ## What is in the project
 
-**Renderer** (one hidden `Pen` sprite, 9 `run without screen refresh` custom blocks, ~4,023 blocks total)
+**Renderer and frame loop** (one hidden `Pen` sprite, 11 `run without screen refresh` custom blocks, ~4,052 blocks total)
 
 - Filled triangle rasterizer: side-weighted incenter, shrinking round-capped pen strokes (scaled from the vertex opposite the shortest side), then a 3 px outline to close seams. No wireframe: every wall, roof, car panel, limb and prop is solid-filled.
 - Off-screen protection: any projected triangle that leaves the stage goes through `clip tri`, a screen-space Sutherland-Hodgman clipper with a triangle-fan fill. All pen work stays inside a small margin around the stage (x -258..258, y -198..198), so pen sizes stay below about 220 and no stroke can streak across the view. Triangles completely outside the box are skipped.
 - Near-plane clipping in camera space (all 6 cases), perspective projection (`FOCAL = 250`), pitch (`22°`) and screen-space backface culling.
 - Painter-order sort over 19 objects, per-wall-group visibility culling for buildings, and two level-of-detail tiers (full facade detail within 31 units, shell only beyond).
-- Follow camera with 8 pull-in steps and line-of-sight checks against every building: it never comes closer than 2.2 units on foot or 3.6 units in a car, and stays raised as it pulls in. If every distance is blocked it switches to a raised overhead view instead of entering a wall or car.
+- Follow camera with 8 pull-in steps and line-of-sight checks against every building. The normal follow distance stops at 2.2 units on foot and 3.6 units in a car, stays raised as it pulls in, and on foot also checks the whole camera line against parked and chasing cars so they cannot block the view. If every distance is blocked, it switches to a raised, steeper-pitched overhead view just behind the actor that keeps the player or car in frame and never enters a wall or a car.
+- Whole-frame warp wrappers: `tick` runs one complete frame (input, physics, camera, pedestrians, police, delivery, HUD hints and render) without screen refresh, and `enter exit` runs an enter/exit request to completion. This stops Scratch from pausing half-way through camera or collision loops on slow frames.
 - Contact shadows under cars and people.
 - Minimap with buildings, delivery stops, both cars, police, pedestrians and the player.
 
@@ -59,13 +60,13 @@ Node.js 18 or newer is needed. The script writes `mini-gta.sb3` in the same fold
 
 **Project structure**
 
-- Stage owns all 251 variables and 77 lists, the `Neon Sky` SVG backdrop, the Pen extension and 4 HUD monitors (`money`, `health`, `wanted`, `message`).
-- `Pen` sprite owns no variables or lists, is hidden, and has no drawing code outside the warp custom blocks.
-- 9 warp procedures: `fill tri`, `clip tri`, `raster tri`, `draw world`, `draw building`, `draw car`, `draw human`, `draw beacon`, `render frame`.
+- Stage owns all 249 variables and 77 lists, the `Neon Sky` SVG backdrop, the Pen extension and 4 HUD monitors (`money`, `health`, `wanted`, `message`).
+- `Pen` sprite owns no variables or lists, is hidden, and has no drawing code outside the warp custom blocks. The green-flag script sets up the game and then runs `tick` in a `forever` loop; the `E` key script calls `enter exit`.
+- 11 warp procedures: `fill tri`, `clip tri`, `raster tri`, `draw world`, `draw building`, `draw car`, `draw human`, `draw beacon`, `render frame`, `tick`, `enter exit`.
 
 ## Performance notes
 
-The game redraws the whole scene with pen strokes every frame, so it is heavy for the Scratch VM. The headless `scratch-vm` test run takes roughly 95-130 ms per frame in Node.js (about 2,200-6,000 pen strokes per frame after off-screen clipping). Scratch 3 Desktop/Web works, but **TurboWarp** is recommended if you want the smoothest frame rate. Rendering output is the same.
+The game redraws the whole scene with pen strokes every frame, so it is heavy for the Scratch VM. The headless `scratch-vm` test run takes roughly 100-150 ms per frame in Node.js (about 1,300-6,000 pen strokes per frame after off-screen clipping). Scratch 3 Desktop/Web works, but **TurboWarp** is recommended if you want the smoothest frame rate. Rendering output is the same.
 
 ## Testing
 
@@ -73,11 +74,11 @@ The generator's built-in validator runs on every build. It checks:
 
 - valid Scratch 3 zip, assets and MD5 costume names, 2 targets (`Stage`, `Pen`), pen extension and hidden Pen sprite;
 - every block link, parent, input, shadow and variable/list reference, with no orphan blocks;
-- all 9 custom blocks are warp, have matching prototypes, and are called;
+- all 11 custom blocks are warp, have matching prototypes, and are called;
 - HUD variables and monitors;
 - mesh list lengths, wall groups, palette sizes, non-degenerate triangles and required gameplay lists.
 
-The project was also run in a headless `scratch-vm` harness using a recording fake pen renderer (walking, both cars, delivery, wanted levels, police chase/ram/busted, crashes/wrecked and exit/enter plus an 860-frame stress run that walks into walls and drives around town). The stress run checks that every pen stroke stays within x -258..258 and y -198..198, pen sizes stay at or below 220, and the follow camera never sits inside a building or closer than its minimum distance. The recorded pen strokes were rasterized to check the visual output.
+The project was also run in a headless `scratch-vm` harness using a recording fake pen renderer (walking, both cars, delivery, wanted levels, police chase/ram/busted, crashes/wrecked and exit/enter plus an 860-frame stress run that walks into walls and drives around town). The stress run checks that every pen stroke stays within x -258..258 and y -198..198, pen sizes stay at or below 220, and the follow camera never sits inside a building, never goes below its minimum follow distance, and only uses the tilted overhead fallback with a valid offset. The recorded pen strokes were rasterized to check the visual output, including the overhead fallback in a tight corner and a parked car directly behind the player.
 
 ## How the filled triangles work
 

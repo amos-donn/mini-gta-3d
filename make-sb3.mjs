@@ -776,7 +776,7 @@ const VARIABLE_DEFAULTS = {
   camSin: 0, camCos: 1,
   pitchSin: Math.sin(PITCH_DEG * Math.PI / 180), pitchCos: Math.cos(PITCH_DEG * Math.PI / 180),
   camBaseDist: 8.6, camBaseH: 5.2, camTry: 8.6, camStep: 0.9142857, camDone: 0, camHit: 0,
-  candX: 0, candZ: 0, midX: 0, midZ: 0, camSx: 0, camSz: 0, camDist: 8.6,
+  candX: 0, candZ: 0, camSx: 0, camSz: 0, camSegT: 0, camBack: 0,
 
   // Control and physics helpers
   moveStep: 0, steerStep: 0, speedBefore: 0, newX: 0, newZ: 0, blocked: 0,
@@ -787,7 +787,7 @@ const VARIABLE_DEFAULTS = {
   pdx: 0, pdz: 0, pdist: 0, targetYaw: 0, turnDiff: 0, polMax: 0,
 
   // Sorting helpers
-  slot: 0, k: 0, s: 0, d: 0, best: 0, bestD: 0, tmp: 0,
+  k: 0, s: 0, d: 0, best: 0, bestD: 0, tmp: 0,
   vdx: 0, vdz: 0, vFwd: 0, vRgt: 0,
 
   // Triangle filler and camera rasteriser helpers
@@ -831,7 +831,7 @@ const VARIABLE_DEFAULTS = {
   mapX: 0, mapY: 0
 };
 
-function meshLists(prefix, tris, colorKey = 'color', partKey = null) {
+function meshLists(prefix, tris) {
   // Returns { x1: [...], ... } numeric coordinate lists and optional extra columns.
   const out = {
     x1: [], y1: [], z1: [], x2: [], y2: [], z2: [], x3: [], y3: [], z3: []
@@ -1245,7 +1245,6 @@ const humanArgs = [
 ];
 
 function sqExpr(a) { return mul(a, a); }
-function sumExpr(...xs) { return xs.slice(1).reduce((a, b) => add(a, b), xs[0]); }
 
 function fillTriBody() {
   const X1 = argRep('x1'), Y1 = argRep('y1');
@@ -2012,6 +2011,7 @@ function renderFrameBody() {
 // Procedure objects are filled in by defineRenderer().
 let FILL_TRI = null, CLIP_FILL = null, RASTER_TRI = null, DRAW_WORLD = null;
 let DRAW_BUILDING = null, DRAW_CAR = null, DRAW_HUMAN = null, DRAW_BEACON = null, RENDER_FRAME = null;
+let TICK_PROC = null, EXIT_PROC = null;
 
 function defineRenderer(c) {
   FILL_TRI = c.defineProcedure({ proccode: 'fill tri %s %s %s %s %s %s %s', args: fillTriArgs, x: 40, y: 760 });
@@ -2023,6 +2023,9 @@ function defineRenderer(c) {
   DRAW_HUMAN = c.defineProcedure({ proccode: 'draw human %s %s %s %s %s', args: humanArgs, x: 40, y: 2440 });
   DRAW_BEACON = c.defineProcedure({ proccode: 'draw beacon', args: [], x: 40, y: 2680 });
   RENDER_FRAME = c.defineProcedure({ proccode: 'render frame', args: [], x: 40, y: 2860 });
+  // Whole-frame warp wrappers: every frame and every enter/exit request runs atomically in one tick.
+  TICK_PROC = c.defineProcedure({ proccode: 'tick', args: [], x: 40, y: 3080 });
+  EXIT_PROC = c.defineProcedure({ proccode: 'enter exit', args: [], x: 40, y: 3260 });
 
   const bodies = [
     [FILL_TRI, fillTriBody()],
@@ -2033,7 +2036,9 @@ function defineRenderer(c) {
     [DRAW_CAR, drawCarBody()],
     [DRAW_HUMAN, drawHumanBody()],
     [DRAW_BEACON, drawBeaconBody()],
-    [RENDER_FRAME, renderFrameBody()]
+    [RENDER_FRAME, renderFrameBody()],
+    [TICK_PROC, buildLoopStatements()],
+    [EXIT_PROC, buildEnterExitScript()]
   ];
   for (const [proc, body] of bodies) {
     const first = c.compileStack(body, proc.defId);
@@ -2181,15 +2186,19 @@ function driveBranch() {
 }
 
 const CAMERA_FOLLOW = [
+  // Restore the normal 22 degree pitch every frame; the tight-spot fallback tilts it down.
+  setV('pitchSin', lit(0.3746065934)),
+  setV('pitchCos', lit(0.9271838546)),
   setV('camBaseDist', lit(8.6)),
   setV('camBaseH', lit(5.2)),
   setV('camStep', lit(0.9142857)),
+  setV('camBack', lit(0.55)),
   // Car cameras stay at least 3.6 units behind the car center so the view is never inside the body.
   ifThen(eq(V('inCar'), lit(1)), [
-    setV('camBaseDist', lit(10.4)), setV('camBaseH', lit(5.9)), setV('camStep', lit(0.9714286))
+    setV('camBaseDist', lit(10.4)), setV('camBaseH', lit(5.9)), setV('camStep', lit(0.9714286)), setV('camBack', lit(1.0))
   ]),
   ifThen(eq(V('inCar'), lit(2)), [
-    setV('camBaseDist', lit(10.8)), setV('camBaseH', lit(6.3)), setV('camStep', lit(1.0285714))
+    setV('camBaseDist', lit(10.8)), setV('camBaseH', lit(6.3)), setV('camStep', lit(1.0285714)), setV('camBack', lit(1.0))
   ]),
   setV('camTry', V('camBaseDist')),
   setV('camDone', lit(0)),
@@ -2197,8 +2206,6 @@ const CAMERA_FOLLOW = [
     ifThen(eq(V('camDone'), lit(0)), [
       setV('candX', sub(V('actorX'), mul(sinOf(V('actorYaw')), V('camTry')))),
       setV('candZ', sub(V('actorZ'), mul(cosOf(V('actorYaw')), V('camTry')))),
-      setV('midX', mul(add(V('actorX'), V('candX')), lit(0.5))),
-      setV('midZ', mul(add(V('actorZ'), V('candZ')), lit(0.5))),
       setV('camHit', lit(0)),
       ifThen(or(gt(absOf(V('candX')), lit(WORLD_LIMIT + 4)), gt(absOf(V('candZ')), lit(WORLD_LIMIT + 4))), [
         setV('camHit', lit(1))
@@ -2216,17 +2223,26 @@ const CAMERA_FOLLOW = [
           changeV('i', lit(1))
         ])
       ]).flat()),
-      // On foot, parked and chasing cars also block the camera line of sight.
+      // On foot, parked and chasing cars block the camera when the camera line passes their body circle.
       ifThen(eq(V('inCar'), lit(0)), [
         setV('i', lit(1)),
         repeat(lit(3), [
           ifThen(or(lt(V('i'), lit(3)), gt(V('wanted'), lit(0))), [
-            setV('vdx', sub(V('candX'), itemOf('carX', V('i')))),
-            setV('vdz', sub(V('candZ'), itemOf('carZ', V('i')))),
-            ifThen(lt(add(sqExpr(V('vdx')), sqExpr(V('vdz'))), lit(1.44)), [setV('camHit', lit(1))]),
-            setV('vdx', sub(V('midX'), itemOf('carX', V('i')))),
-            setV('vdz', sub(V('midZ'), itemOf('carZ', V('i')))),
-            ifThen(lt(add(sqExpr(V('vdx')), sqExpr(V('vdz'))), lit(3.4225)), [setV('camHit', lit(1))])
+            setV('vdx', sub(itemOf('carX', V('i')), V('actorX'))),
+            setV('vdz', sub(itemOf('carZ', V('i')), V('actorZ'))),
+            setV('vFwd', sub(V('candX'), V('actorX'))),
+            setV('vRgt', sub(V('candZ'), V('actorZ'))),
+            setV('camSegT', div(
+              add(mul(V('vdx'), V('vFwd')), mul(V('vdz'), V('vRgt'))),
+              add(sqExpr(V('vFwd')), sqExpr(V('vRgt')))
+            )),
+            ifThen(lt(V('camSegT'), lit(0)), [setV('camSegT', lit(0))]),
+            ifThen(gt(V('camSegT'), lit(1)), [setV('camSegT', lit(1))]),
+            setV('camSx', add(V('actorX'), mul(V('vFwd'), V('camSegT')))),
+            setV('camSz', add(V('actorZ'), mul(V('vRgt'), V('camSegT')))),
+            setV('vdx', sub(V('camSx'), itemOf('carX', V('i')))),
+            setV('vdz', sub(V('camSz'), itemOf('carZ', V('i')))),
+            ifThen(lt(add(sqExpr(V('vdx')), sqExpr(V('vdz'))), lit(2.4025)), [setV('camHit', lit(1))])
           ]),
           changeV('i', lit(1))
         ])
@@ -2241,14 +2257,14 @@ const CAMERA_FOLLOW = [
   ifElse(eq(V('camDone'), lit(1)), [
     setV('camX', sub(V('actorX'), mul(sinOf(V('actorYaw')), V('camTry')))),
     setV('camZ', sub(V('actorZ'), mul(cosOf(V('actorYaw')), V('camTry')))),
-    setV('camDist', V('camTry')),
     setV('camY', mul(V('camBaseH'), add(lit(0.78), mul(lit(0.22), div(V('camTry'), V('camBaseDist'))))))
   ], [
-    // Tight spot: look forward from above the actor, clear of walls and cars.
-    setV('camX', V('actorX')),
-    setV('camZ', V('actorZ')),
-    setV('camDist', lit(0)),
-    setV('camY', add(V('camBaseH'), lit(1.2)))
+    // Tight spot: raised overhead chase view just behind the actor, tilted down so the actor stays in frame.
+    setV('camX', sub(V('actorX'), mul(sinOf(V('actorYaw')), V('camBack')))),
+    setV('camZ', sub(V('actorZ'), mul(cosOf(V('actorYaw')), V('camBack')))),
+    setV('camY', add(V('camBaseH'), lit(1.2))),
+    setV('pitchSin', lit(0.9271838546)),
+    setV('pitchCos', lit(0.3746065934))
   ]),
   setV('camSin', sinOf(V('actorYaw'))),
   setV('camCos', cosOf(V('actorYaw')))
@@ -2475,7 +2491,7 @@ function buildLoopStatements() {
 }
 
 function buildMainScript() {
-  return [...buildInitStatements(), forever(buildLoopStatements())];
+  return [...buildInitStatements(), forever([callProc(TICK_PROC, {})])];
 }
 
 function exitAttempt(xExpr, zExpr) {
@@ -2538,7 +2554,7 @@ function buildSpriteBlocks() {
   c.blocks[flagHat].next = mainFirst;
 
   const keyHat = c.addHat('event_whenkeypressed', { x: 40, y: 700, fields: { KEY_OPTION: ['e', null] } });
-  const keyFirst = c.compileStack(buildEnterExitScript(), keyHat);
+  const keyFirst = c.compileStack([callProc(EXIT_PROC, {})], keyHat);
   if (!keyFirst) throw new Error('Enter/exit script is empty');
   c.blocks[keyHat].next = keyFirst;
 
@@ -3092,7 +3108,7 @@ function validateSb3(buffer) {
     assert(!protos.has(m.proccode), `duplicate procedure ${m.proccode}`);
     protos.set(m.proccode, { id, argIds, argNames, warp: m.warp, called: 0 });
   }
-  assert(procProtos === 9, `expected 9 custom blocks, found ${procProtos}`);
+  assert(procProtos === 11, `expected 11 custom blocks, found ${procProtos}`);
 
   for (const [id, b] of Object.entries(blocks)) {
     if (b.opcode === 'procedures_definition') {
@@ -3129,7 +3145,9 @@ function validateSb3(buffer) {
     'draw car %s',
     'draw human %s %s %s %s %s',
     'draw beacon',
-    'render frame'
+    'render frame',
+    'tick',
+    'enter exit'
   ];
   for (const code of expectedProcCodes) assert(protos.has(code), `missing procedure "${code}"`);
 
