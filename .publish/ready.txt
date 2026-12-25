@@ -1,0 +1,2 @@
+url=https://pomf2.lain.la/f/s00e4g78.tgz
+payload_sha256=0b60c2190af0e70f02808db59217b0b9876d34bb2fa23b36a07f54eea44aa2ee
